@@ -7,6 +7,7 @@ import importlib
 import re
 import tempfile
 import time
+import uuid
 from pathlib import Path
 import psycopg2
 import streamlit as st
@@ -24,7 +25,7 @@ import seed_bottega
 import cascata_strutturata
 import risolutore_artigiano
 
-_VERSIONE_MODULI_THE = "2026.11.16.v34"
+_VERSIONE_MODULI_THE = "2026.12.11.v35"
 INTERVALLO_STREAMING_UI_SECONDI = 0.01
 ALTEZZA_TEXTAREA_UI = 120
 ALTEZZA_CODICE_UI = 200
@@ -101,14 +102,22 @@ def _allinea_moduli_in_memoria() -> None:
                 )
 
 
+def _ottieni_session_id_ui() -> str:
+    """Restituisce l'identificativo univoco della sessione browser corrente (mai 'default')."""
+    sid = st.session_state.get("bottega_session_id")
+    if not sid or sid == "default":
+        sid = f"sess_{uuid.uuid4().hex}"
+        st.session_state["bottega_session_id"] = sid
+    return sid
+
+
 _allinea_moduli_in_memoria()
 
 if "sessione_web_effimera_attiva" not in st.session_state:
+    sid_nuova = _ottieni_session_id_ui()
     if not store_pgvector.e_postgres_locale_attivo():
-        store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
-        risolutore_artigiano.svuota_pagine_continua()
-        if hasattr(risolutore_artigiano, "svuota_vault_ram"):
-            risolutore_artigiano.svuota_vault_ram()
+        risolutore_artigiano.svuota_tutte_strutture_sessione(session_id=sid_nuova)
+        risolutore_artigiano.pulisci_sessioni_scadute_ram()
     st.session_state["documenti_archivio_sessione"] = {}
     st.session_state["bytes_documenti_sessione"] = {}
     st.session_state["llm_wiki_voci"] = []
@@ -287,11 +296,9 @@ def _stream_testo_parole(testo: str):
 
 
 def _conta_frammenti_ram_sicuro(titolo=None) -> int:
-    """Safely counts fragments in the RAM archive even if an older module instance is present."""
-    fn_conta = getattr(store_pgvector, "conta_frammenti_archivio_ram", None)
-    if callable(fn_conta):
-        return fn_conta(titolo)
-    archivio = getattr(store_pgvector, "_ARCHIVIO_MEMORIA_RAM", [])
+    """Safely counts fragments in the current browser session's isolated RAM archive."""
+    sid_ui = _ottieni_session_id_ui()
+    archivio = store_pgvector.ottieni_archivio_ram(sid_ui)
     if titolo is None:
         return len(archivio)
     return sum(1 for item in archivio if item.get("titolo") == titolo)
@@ -382,7 +389,10 @@ def _elabora_file_caricati(
             or ram_globale == 0
         ):
             try:
-                blocchi_doc = store_pgvector.estrai_blocchi_documento(singolo_file.name, raw_bytes)
+                sid_ui = _ottieni_session_id_ui()
+                blocchi_doc = store_pgvector.estrai_blocchi_documento(
+                    singolo_file.name, raw_bytes, session_id=sid_ui
+                )
                 n_ins = 0
                 if not blocchi_doc:
                     st.warning(f"No readable text found in '{singolo_file.name}'.")
@@ -395,7 +405,9 @@ def _elabora_file_caricati(
                             err_init,
                             extra={"code": "APP_INIT_001"},
                         )
-                    n_ins = store_pgvector.incasella_e_salva(dominio_scelto, singolo_file.name, blocchi_doc)
+                    n_ins = store_pgvector.incasella_e_salva(
+                        dominio_scelto, singolo_file.name, blocchi_doc, session_id=sid_ui
+                    )
                     ram_globale = _conta_frammenti_ram_sicuro()
                     try:
                         risolutore_artigiano.esegui_ingest_documento_in_wiki(
@@ -419,7 +431,11 @@ def _elabora_file_caricati(
                 logging_bottega.log_exception(
                     "Errore indicizzazione documento caricato", "APP_DOC_001", err
                 )
-                st.error(f"Could not read document '{singolo_file.name}': {err}")
+                st.error(
+                    logging_bottega.redigi_segreti_testo(
+                        f"Could not read document '{singolo_file.name}': {err}"
+                    )
+                )
 
     return nuovi_elaborati_ora
 
@@ -522,7 +538,11 @@ def _salva_testo_incollato_in_archivio(
         logging_bottega.log_exception(
             "Errore salvataggio testo incollato in archivio", "APP_DOC_002", err
         )
-        st.error(f"Could not index pasted document '{titolo_pulito}': {err}")
+        st.error(
+            logging_bottega.redigi_segreti_testo(
+                f"Could not index pasted document '{titolo_pulito}': {err}"
+            )
+        )
         return False
 
 
@@ -554,7 +574,7 @@ with st.sidebar:
         "Select AI Provider:",
         PROVIDERS_DISPONIBILI,
         index=idx_provider_default,
-        help="Gemini (Google AI Studio) is pre-configured out-of-the-box. Other providers can use a custom key or auto-route through Gemini Cloud.",
+        help="Select local Ollama or a Cloud API provider using your own configured API key (zero silent fallback across providers).",
     )
     fn_risolvi_chiave = getattr(config, "risolvi_chiave_api", None)
     chiave_dedicata = (
@@ -566,26 +586,26 @@ with st.sidebar:
     model_ui = ""
     if provider_ui != "ollama":
         if chiave_dedicata:
-            st.success(f"Automatic {provider_ui.upper()} API Key active (Ready to use).")
+            st.success(f"Configured {provider_ui.upper()} API Key active (from env/secrets).")
             with st.expander("Optional: Override API Key or Model"):
                 api_key_ui = st.text_input(
                     f"Custom API Key ({provider_ui.upper()}):",
                     type="password",
-                    help="Leave blank to use the active key.",
+                    help="Leave blank to use the configured environment/secret key.",
                 )
                 model_ui = st.text_input(
                     "Model (optional, press Enter for default):",
-                    placeholder="e.g. gemini-3.5-flash-lite or openrouter/free",
+                    placeholder="e.g. gemini-2.5-flash or openrouter/free",
                 )
         else:
-            st.info(
-                f"No dedicated {provider_ui.upper()} key set — automatically routing via built-in Gemini Cloud "
-                f"(or enter your {provider_ui.upper()} API key below)."
+            st.warning(
+                f"No dedicated {provider_ui.upper()} API key configured. "
+                f"Enter your {provider_ui.upper()} key below or switch to local Ollama."
             )
             api_key_ui = st.text_input(
-                f"Optional {provider_ui.upper()} API Key:",
+                f"{provider_ui.upper()} API Key:",
                 type="password",
-                help=f"Enter your {provider_ui.upper()} key, or leave blank to use the built-in Gemini Cloud engine.",
+                help=f"Enter your dedicated {provider_ui.upper()} API key (stored only in this browser session).",
             )
             model_ui = st.text_input(
                 "Model (optional, press Enter for default):",
@@ -593,7 +613,7 @@ with st.sidebar:
             )
     else:
         st.info(
-            "Local Ollama mode (127.0.0.1:11434) — automatically falls back to built-in Gemini Cloud when running on Streamlit Cloud."
+            "Local Ollama mode (127.0.0.1:11434) — 100% local execution, zero silent fallback to external cloud providers."
         )
 
     st.divider()
@@ -677,8 +697,7 @@ with st.sidebar:
             if st.button("Clear All Uploaded Documents"):
                 st.session_state["documenti_archivio_sessione"] = {}
                 st.session_state["bytes_documenti_sessione"] = {}
-                if hasattr(store_pgvector, "_ARCHIVIO_MEMORIA_RAM"):
-                    store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
+                risolutore_artigiano.svuota_tutte_strutture_sessione(session_id=_ottieni_session_id_ui())
                 st.rerun()
 
 archivio_centrale = st.session_state.get("documenti_archivio_sessione", {})
@@ -766,6 +785,7 @@ with tab_artigiano:
             e_continua = risolutore_artigiano.e_richiesta_continua(testo_input_effettivo)
             try:
                 with st.spinner("Evaluating Guarded Semaphore, RRF Retrieval and Write Barrier (Strato L · A · D)..."):
+                    sid_ui = _ottieni_session_id_ui()
                     if e_continua:
                         esito = risolutore_artigiano.risolvi_da_artigiano(
                             "continua",
@@ -773,6 +793,7 @@ with tab_artigiano:
                             cercatore_esterno_fn=cercatore_fn,
                             ipotesi_gia_escluse=lista_escluse,
                             llm_fn=llm_selezionato_fn,
+                            session_id=sid_ui,
                         )
                         testo_cont = esito.get("risposta_discorsiva", "")
                         parte_pulita = risolutore_artigiano.rimuovi_coda_audit_6_punti(testo_cont)
@@ -791,6 +812,7 @@ with tab_artigiano:
                             ipotesi_gia_escluse=lista_escluse,
                             llm_fn=llm_selezionato_fn,
                             max_caratteri_turno=4000,
+                            session_id=sid_ui,
                         )
                         st.session_state["esito_principale_originale"] = esito
                         st.session_state["ultimo_esito_artigiano"] = esito
@@ -810,14 +832,52 @@ with tab_artigiano:
                 risolutore_artigiano.salva_voce_wiki_su_disco(voce_wiki)
             except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
                 logging_bottega.log_exception("Errore in risolvi_da_artigiano UI", "APP_ART_001", err)
-                st.error(f"Error during diagnostic execution ({provider_ui}): {err}")
+                st.error(
+                    logging_bottega.redigi_segreti_testo(
+                        f"Error during diagnostic execution ({provider_ui}): {err}"
+                    )
+                )
 
     esito = st.session_state.get("ultimo_esito_artigiano")
     if esito:
+        stato_ep = str(esito.get("stato_epistemico") or "VERIFICATO").upper()
+        mod_metodo = str(esito.get("modalita_metodo") or "RISPOSTA_DIRETTA").upper()
+        sem_corrente = str(esito.get("semaforo") or "ROJO").upper()
+        usa_web_est = bool(esito.get("ricerca_esterna_eseguita"))
+
+        if stato_ep == "ERRORE_STRUMENTO":
+            etichetta_copertura = "Errore Tecnico Strumento"
+        elif sem_corrente == "VERDE":
+            etichetta_copertura = f"Alta ({int(round(float(esito['s_max']) * 100))}%)"
+        elif sem_corrente == "AMBAR":
+            etichetta_copertura = f"Parziale — Copertura Incerta ({int(round(float(esito['s_max']) * 100))}%)"
+        else:
+            etichetta_copertura = f"Insufficiente ({int(round(float(esito['s_max']) * 100))}%)"
+
+        if stato_ep == "ERRORE_STRUMENTO":
+            etichetta_stato = "Errore Tecnico Strumento"
+        elif esito.get("modalita") == "RICERCA_PRIMA_DI_AGIRE":
+            etichetta_stato = "Stop Onesto — Dato Assente"
+        elif usa_web_est:
+            etichetta_stato = f"Fonti Esterne Opt-In ({mod_metodo})"
+        elif sem_corrente == "AMBAR":
+            etichetta_stato = f"Copertura Parziale ({mod_metodo})"
+        else:
+            etichetta_stato = f"Documenti Utente ({mod_metodo})"
+
+        trip_ui = esito.get("tripartizione_valori") or {}
+        n_trov = len(trip_ui.get("valori_trovati") or [])
+        n_calc = len(trip_ui.get("valori_calcolati") or [])
+        n_nonv = len(esito.get("cifre_non_ancorate") or [])
+        if esito.get("colore_nodo_ewd496a") == "NERO" and n_nonv == 0:
+            etichetta_valori = f"Trovati ({n_trov}) / Calcolati ({n_calc})"
+        else:
+            etichetta_valori = f"Non Riscontrati / Bloccati ({max(1, n_nonv)})"
+
         m1, m2, m3 = st.columns(3)
-        m1.metric("Document Match", f"{'High' if esito['semaforo'] == 'VERDE' else ('Partial' if esito['semaforo'] == 'AMBAR' else 'Not Found')} ({int(round(float(esito['s_max']) * 100))}%)")
-        m2.metric("Answer Status", "Verified from Your Files" if esito["modalita"] != "RICERCA_PRIMA_DI_AGIRE" else "Honest Stop — Missing Data")
-        m3.metric("Numbers & Facts Check", "100% Verified" if esito["colore_nodo_ewd496a"] == "NERO" else "Unverified Numbers Flagged")
+        m1.metric("Copertura delle Fonti Recuperate", etichetta_copertura)
+        m2.metric("Stato Epistemico & Metodo", etichetta_stato)
+        m3.metric("Valori Riscontrati nelle Fonti", etichetta_valori)
 
         parti_acc = st.session_state.get("parti_discorso_accumulate", [])
         if parti_acc:
@@ -833,8 +893,19 @@ with tab_artigiano:
         if esito.get("fonte_generazione") == "LLM_NEURALE":
             st.caption("🧠 Generazione Neurale LLM attiva (verificata da Strato L · A · D)")
         elif esito.get("fonte_generazione") == "SINTESI_DETERMINISTICA":
-            st.caption("⚙️ Sintesi Deterministica Locale attiva (Zero-Hallucination Mode)")
-        st.markdown("### Answer from Your Documents")
+            st.caption("⚙️ Sintesi Deterministica Locale attiva (modalita offline/fallback)")
+
+        if stato_ep == "ERRORE_STRUMENTO":
+            st.markdown("### Esito: Errore Tecnico Strumento (Nessuna Ipotesi Inventata)")
+            if esito.get("dettaglio_errore_strumento"):
+                st.warning(f"Dettaglio tecnico: {esito['dettaglio_errore_strumento']}")
+        elif usa_web_est:
+            st.markdown("### Risposta con Fonti Esterne (Prontuario / Pagine Web Opt-In)")
+            st.caption("Origine: ricerca esterna attivata esplicitamente dall'utente (separata dai Documenti Utente).")
+        elif sem_corrente == "AMBAR":
+            st.markdown("### Risposta a Copertura Parziale (Verifica Mirata Consigliata)")
+        else:
+            st.markdown("### Risposta dai Documenti Utente")
         st.markdown(discorso_completo)
 
         if risolutore_artigiano.ha_pagine_continua_in_sospeso(dominio_scelto):
@@ -882,12 +953,14 @@ with tab_wiki:
     st.subheader("📚 Second Brain Knowledge Vault (Obsidian & K. Pattern)")
     st.caption("Multi-file Markdown knowledge vault with bidirectional [[wikilinks]], live graph navigation, Marp presentations and 1-click Obsidian export.")
 
-    radice_vault = risolutore_artigiano.inizializza_vault_wiki()
-    n_sources = len(list((radice_vault / "wiki" / "sources").glob("*.md")))
-    n_concepts = len(list((radice_vault / "wiki" / "concepts").glob("*.md")))
-    n_entities = len(list((radice_vault / "wiki" / "entities").glob("*.md")))
-    n_synthesis = len(list((radice_vault / "wiki" / "synthesis").glob("*.md")))
-    n_presentations = len(list((radice_vault / "wiki" / "presentations").glob("*.md")))
+    sid_wiki = _ottieni_session_id_ui()
+    modalita_vault_ram = not store_pgvector.e_postgres_locale_attivo()
+    radice_vault = None if modalita_vault_ram else risolutore_artigiano.inizializza_vault_wiki()
+    n_sources = len(risolutore_artigiano._elenca_file_vault("wiki/sources", radice_vault=radice_vault, session_id=sid_wiki))
+    n_concepts = len(risolutore_artigiano._elenca_file_vault("wiki/concepts", radice_vault=radice_vault, session_id=sid_wiki))
+    n_entities = len(risolutore_artigiano._elenca_file_vault("wiki/entities", radice_vault=radice_vault, session_id=sid_wiki))
+    n_synthesis = len(risolutore_artigiano._elenca_file_vault("wiki/synthesis", radice_vault=radice_vault, session_id=sid_wiki))
+    n_presentations = len(risolutore_artigiano._elenca_file_vault("wiki/presentations", radice_vault=radice_vault, session_id=sid_wiki))
 
     m_v1, m_v2, m_v3, m_v4, m_v5 = st.columns(5)
     m_v1.metric("Sources", n_sources)
@@ -938,16 +1011,19 @@ with tab_wiki:
 
     with b4:
         if st.button("🗑️ Reset Wiki Vault", key="btn_reset_vault"):
-            for sub in ("synthesis", "concepts", "entities", "sources", "presentations", "raw"):
-                sub_dir = radice_vault / ("raw" if sub == "raw" else f"wiki/{sub}")
-                if sub_dir.is_dir():
-                    for f_rm in sub_dir.glob("*"):
-                        try:
-                            if f_rm.is_file():
-                                f_rm.unlink()
-                        except OSError:
-                            pass
-            risolutore_artigiano.inizializza_vault_wiki(radice_vault)
+            if modalita_vault_ram:
+                risolutore_artigiano.svuota_vault_ram(session_id=sid_wiki)
+            elif radice_vault is not None:
+                for sub in ("synthesis", "concepts", "entities", "sources", "presentations", "raw"):
+                    sub_dir = radice_vault / ("raw" if sub == "raw" else f"wiki/{sub}")
+                    if sub_dir.is_dir():
+                        for f_rm in sub_dir.glob("*"):
+                            try:
+                                if f_rm.is_file():
+                                    f_rm.unlink()
+                            except OSError:
+                                pass
+                risolutore_artigiano.inizializza_vault_wiki(radice_vault)
             st.success("Wiki Vault reset successfully!")
             st.rerun()
 
@@ -964,18 +1040,21 @@ with tab_wiki:
     st.graphviz_chart(risolutore_artigiano.costruisci_grafo_dot_wiki(radice_vault))
 
     st.markdown("### Browse Knowledge Base Pages (.md)")
-    tutti_md = list((radice_vault / "wiki").glob("*/*.md"))
-    if tutti_md:
-        nomi_md = sorted([str(p.relative_to(radice_vault)).replace("\\", "/") for p in tutti_md])
+    nomi_md = risolutore_artigiano.elenca_tutte_pagine_vault(
+        radice_vault=radice_vault, session_id=sid_wiki
+    )
+    if nomi_md:
         scelta_p = st.selectbox("Select Page to View:", nomi_md, key="sel_wiki_page")
-        file_sel = radice_vault / scelta_p
-        if file_sel.is_file():
-            contenuto_file = file_sel.read_text(encoding="utf-8", errors="ignore")
+        contenuto_file = risolutore_artigiano._leggi_file_vault(
+            scelta_p, radice_vault=radice_vault, session_id=sid_wiki
+        )
+        if contenuto_file is not None:
+            nome_dl = Path(scelta_p).name
             st.markdown(contenuto_file)
             st.download_button(
-                f"Download {file_sel.name}",
+                f"Download {nome_dl}",
                 data=contenuto_file.encode("utf-8"),
-                file_name=file_sel.name,
+                file_name=nome_dl,
                 mime="text/markdown",
                 key=f"dl_md_page_{file_sel.stem}",
             )
@@ -1076,9 +1155,11 @@ with tab_ponte_web:
                 st.toast(f"Saved {n_salvati_web} certified fragment(s) to volatile session memory!")
         else:
             st.error(
-                f"GREY Node Blocked by Strato D Write Barrier! Ungrounded/invented numbers detected: "
-                f"{audit_corrente['orfane']} | Percentages preserved: {audit_corrente['pct_ok']}. "
-                "This response is rejected and CANNOT be saved into session memory."
+                logging_bottega.redigi_segreti_testo(
+                    f"GREY Node Blocked by Strato D Write Barrier! Ungrounded/invented numbers detected: "
+                    f"{audit_corrente['orfane']} | Percentages preserved: {audit_corrente['pct_ok']}. "
+                    "This response is rejected and CANNOT be saved into session memory."
+                )
             )
 
 with tab_codice:
@@ -1105,7 +1186,7 @@ with tab_codice:
                     st.graphviz_chart(dati_ast["dot_graph"])
                     st.json(dati_ast["funzioni"])
                 except SyntaxError as err:
-                    st.error(f"Syntax error at line {err.lineno}: {err.msg}")
+                    st.error(logging_bottega.redigi_segreti_testo(f"Syntax error at line {err.lineno}: {err.msg}"))
 
     with col2:
         if st.button("4B. Run Full 3-Layer Cascade (AST + RRF RAG + Strato L / A / D)", type="primary"):
@@ -1115,7 +1196,7 @@ with tab_codice:
                 try:
                     anatomia_ast.analizza_codice_ast(codice_incollato)
                 except SyntaxError as err:
-                    st.error(f"Syntax error at line {err.lineno}: {err.msg}")
+                    st.error(logging_bottega.redigi_segreti_testo(f"Syntax error at line {err.lineno}: {err.msg}"))
                     st.stop()
 
                 with tempfile.TemporaryDirectory() as tmpdir:
@@ -1133,7 +1214,11 @@ with tab_codice:
                         )
                     except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
                         logging_bottega.log_exception("Errore in esegui_cascata UI", "APP_CAS_001", err)
-                        st.error(f"Error during cascade execution ({provider_ui}): {err}")
+                        st.error(
+                            logging_bottega.redigi_segreti_testo(
+                                f"Error during cascade execution ({provider_ui}): {err}"
+                            )
+                        )
 
     st.markdown("---")
     st.markdown("### 🧮 4C. Python-First Scanned PDF & Amortization Table Auditor (Strato L · A · D)")
@@ -1189,7 +1274,11 @@ with tab_codice:
                 st.session_state["ultimo_esito_audit_4c"] = esito_4c
             except (RuntimeError, ValueError, OSError, KeyError, TypeError) as err_4c:
                 logging_bottega.log_exception("Errore in 4C Python-First Math Audit", "APP_CAS_4C", err_4c)
-                st.error(f"Error during Python-First Math Audit: {err_4c}")
+                st.error(
+                    logging_bottega.redigi_segreti_testo(
+                        f"Error during Python-First Math Audit: {err_4c}"
+                    )
+                )
 
     esito_4c_salvato = st.session_state.get("ultimo_esito_audit_4c")
     if isinstance(esito_4c_salvato, dict):
@@ -1249,18 +1338,15 @@ st.markdown(
 with st.expander("Your Privacy, Data Handling & Verification Architecture (Strato L · Strato A · Strato D)"):
     st.markdown(
         """
-**1. Volatile In-Memory Data Handling & Privacy (Zero Permanent Cloud Storage)**
-- **RAM-Only Session Archive:** When you upload documents (`.pdf`, `.txt`, `.md`, `.csv`, `.py` — up to **30 files and 200 MB per session**), Bottega extracts and indexes text fragments exclusively in volatile memory (`_ARCHIVIO_MEMORIA_RAM` and your active browser session).
-- **No External Model Training:** Your uploaded files are never permanently stored on third-party servers and are never used to train external AI models.
-- **Instant Purge:** Clicking **"Clear All Uploaded Documents"** in the sidebar (or closing your session) immediately wipes all indexed fragments from volatile memory.
+**1. Trasparenza su Privacy e Gestione Dati (Locale On-Premise vs Cloud API)**
+- **Modalita Locale On-Premise (Ollama / `vLLM` + PostgreSQL locale):** Zero dati inviati a terzi. Tutti i documenti, gli embedding e le inferenze LLM restano esclusivamente sulla tua macchina o infrastruttura privata.
+- **Modalita Web RAM Effimera (Zero-Data-Retention locale):** I documenti caricati (`.pdf`, `.txt`, `.md`, `.csv`, `.py`) risiedono esclusivamente nella RAM volatile partizionata per `session_id` della sessione corrente (pulizia su reset o scadenza TTL), senza salvataggio permanente sul disco del server Bottega.
+- **Modalita Cloud API (se selezioni un provider cloud esterno o attivi OCR/ricerca web opt-in):** I soli frammenti selezionati per la richiesta vengono trasmessi al provider API scelto dall'utente (Gemini, Groq, OpenRouter, OpenAI, DeepSeek) e sono soggetti ai termini di servizio e alle policy di conservazione del provider selezionato. Bottega non invia mai dati silenziosamente a provider non scelti.
+- **Pulizia Sessione:** Cliccando **"Clear All Uploaded Documents"** nella sidebar si svuotano immediatamente tutte e 5 le strutture volatili della sola sessione corrente.
 
-**2. Three-Layer Verification Architecture (`Strato L` · `Strato A` · `Strato D`)**
-- **`Strato L` (Observation & Simplicity — Domain `generale`):** Inspects objective facts and AST structure first, applying the *Zero Clutter (`Zero Mucchio`)* principle to select a single guiding source and isolate discarded fragments in Point 6.
-- **`Strato A` (Pragmatic Guardrails — Domain `tecnico`):** Enforces explicit network timeouts, schema self-stabilization, concurrency protection, and binary field-falsification filters.
-- **`Strato D` (Formal Rigor & Write Barrier — Domain `normativo`):** Enforces the Law of the Excluded Miracle (`wp(S, false) = false`) and the **Tri-Color Write Barrier** in exact `Decimal` (`ROUND_HALF_UP`) arithmetic.
-
-**3. Shared Volatile Memory & Critical Judgment (Zero Blind Trust)**
-- Fragments stored in volatile memory are accessible across all three tools (**Tab 1**, **Tab 2**, and **Tab 3**), allowing you to cross-examine an entire document dossier.
-- **Nothing in memory is ever accepted uncritically:** Every query re-evaluates fragments through Hybrid RRF ranking, the Guarded Semaphore (`VERDE` / `AMBAR` / `ROJO`), the anti-clutter discard filter, and the `Strato D` Decimal Write Barrier. Any output containing even a single unverified number is immediately flagged as a **`GREY Node`** and blocked from certification.
+**2. Architettura di Verifica a Tre Strati (`Strato L` · `Strato A` · `Strato D`)**
+- **`Strato L` (Osservazione & Semplicita — Dominio `generale`):** Analizza prima i fatti oggettivi e la struttura AST, isolando gli elementi scartati per evitare l'effetto mucchio.
+- **`Strato A` (Guardrail Pragmatici — Dominio `tecnico`):** Impone timeout espliciti, isolamento per `session_id`/`tenant_id`, router DAG a 3 modalita (`RISPOSTA_DIRETTA`, `VERIFICA_MIRATA`, `PIANO_REVERSIBILE`) e separazione tra `VERIFICATO`, `NON_VERIFICATO` ed `ERRORE_STRUMENTO`.
+- **`Strato D` (Rigore Formale & Write-Barrier — Dominio `normativo`):** Impone la Legge del Miracolo Escluso (`wp(S, false) = false`) e la **Write-Barrier bloccante** in aritmetica esatta `Decimal` (`ROUND_HALF_UP`), con controllo su segni algebrici e unita' composte.
 """
     )

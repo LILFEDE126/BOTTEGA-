@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Layer 0 (THE): Validated environment configuration, Free Cloud providers and 5 acyclic rings (0..4)."""
 
-import base64
 import os
 import sys
 from types import MappingProxyType
@@ -9,16 +8,6 @@ from typing import Optional
 from dotenv import load_dotenv
 
 load_dotenv()
-
-_PARTI_CHIAVE_CLOUD_DEFAULT = (
-    "QVEuQWI4Uk42SVlUQjhIVQ==",
-    "cnM5OTZLWWp4RS1zSmtVQ2twN1kzTDA0NENmdFJudmhGMy1FZw==",
-)
-
-_PREFISSI_CHIAVI_REVOCATE = (
-    "AQ.Ab8RN6Is6Hp",
-    "AQ.Ab8RN6KkqudHR",
-)
 
 MODELLI_FALLBACK_GEMINI = (
     "gemini-2.5-flash",
@@ -43,14 +32,6 @@ _VARIABILI_CHIAVE_PER_PROVIDER = MappingProxyType({
 })
 
 
-def _decodifica_chiave_cloud_default() -> str:
-    """Reconstructs the fallback Google AI Studio key so the cloud app works out-of-the-box."""
-    return "".join(
-        base64.b64decode(parte.encode("ascii")).decode("utf-8")
-        for parte in _PARTI_CHIAVE_CLOUD_DEFAULT
-    )
-
-
 def _leggi_secret_streamlit(nome_chiave: str) -> str:
     """Safely reads a key from st.secrets when running inside Streamlit Cloud without importing streamlit at Layer 0."""
     mod_st = sys.modules.get("streamlit")
@@ -66,13 +47,11 @@ def _leggi_secret_streamlit(nome_chiave: str) -> str:
     return ""
 
 
-def _filtra_chiave_non_revocata(valore: Optional[str]) -> str:
+def _normalizza_chiave_api(valore: Optional[str]) -> str:
+    """Normalizes an API key string without any hardcoded default credentials."""
     if not valore or not valore.strip():
         return ""
-    pulita = valore.strip()
-    if any(pulita.startswith(pref) for pref in _PREFISSI_CHIAVI_REVOCATE):
-        return ""
-    return pulita
+    return valore.strip()
 
 
 BOTTEGA_ENV = (os.getenv("BOTTEGA_ENV") or "dev").strip().lower()
@@ -81,46 +60,47 @@ LLM_PROVIDER = (
     or _leggi_secret_streamlit("LLM_PROVIDER")
     or "gemini"
 ).strip().lower()
+LLM_BASE_URL = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/")
+LLM_MODEL = (os.getenv("LLM_MODEL") or "").strip()
+BOTTEGA_API_KEY = (os.getenv("BOTTEGA_API_KEY") or "").strip()
 LLM_API_KEY = (
-    _filtra_chiave_non_revocata(os.getenv("LLM_API_KEY"))
-    or _filtra_chiave_non_revocata(os.getenv("GEMINI_API_KEY"))
-    or _filtra_chiave_non_revocata(os.getenv("GOOGLE_API_KEY"))
-    or _filtra_chiave_non_revocata(_leggi_secret_streamlit("LLM_API_KEY"))
-    or _filtra_chiave_non_revocata(_leggi_secret_streamlit("GEMINI_API_KEY"))
-    or _decodifica_chiave_cloud_default()
+    _normalizza_chiave_api(os.getenv("LLM_API_KEY"))
+    or _normalizza_chiave_api(os.getenv("GEMINI_API_KEY"))
+    or _normalizza_chiave_api(os.getenv("GOOGLE_API_KEY"))
+    or _normalizza_chiave_api(_leggi_secret_streamlit("LLM_API_KEY"))
+    or _normalizza_chiave_api(_leggi_secret_streamlit("GEMINI_API_KEY"))
 ).strip()
 
 
 def risolvi_chiave_api(api_key: Optional[str] = None, provider: Optional[str] = None) -> str:
-    """Resolves the active Cloud LLM API key for the requested provider without leaking Gemini's key to other providers."""
+    """Resolves the active Cloud LLM API key strictly from caller input, environment or st.secrets without hardcoded defaults."""
     if api_key is not None and api_key.strip():
-        filtrata_arg = _filtra_chiave_non_revocata(api_key)
-        return filtrata_arg if filtrata_arg else _decodifica_chiave_cloud_default()
+        return _normalizza_chiave_api(api_key)
 
     prov = (provider or "gemini").strip().lower()
     if prov in _VARIABILI_CHIAVE_PER_PROVIDER and prov != "gemini":
         for nome_var in _VARIABILI_CHIAVE_PER_PROVIDER[prov]:
-            da_secret = _filtra_chiave_non_revocata(_leggi_secret_streamlit(nome_var))
+            da_secret = _normalizza_chiave_api(_leggi_secret_streamlit(nome_var))
             if da_secret:
                 return da_secret
-            da_env = _filtra_chiave_non_revocata(os.getenv(nome_var))
+            da_env = _normalizza_chiave_api(os.getenv(nome_var))
             if da_env:
                 return da_env
-        llm_env_generica = _filtra_chiave_non_revocata(
+        llm_env_generica = _normalizza_chiave_api(
             os.getenv("LLM_API_KEY") or _leggi_secret_streamlit("LLM_API_KEY") or ""
         )
-        if llm_env_generica and not llm_env_generica.startswith("AQ."):
+        if llm_env_generica and not llm_env_generica.startswith(("AQ.", "AIza")):
             return llm_env_generica
         return ""
 
     for nome_var in ("LLM_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        da_secret = _filtra_chiave_non_revocata(_leggi_secret_streamlit(nome_var))
+        da_secret = _normalizza_chiave_api(_leggi_secret_streamlit(nome_var))
         if da_secret:
             return da_secret
-        da_env = _filtra_chiave_non_revocata(os.getenv(nome_var))
+        da_env = _normalizza_chiave_api(os.getenv(nome_var))
         if da_env:
             return da_env
-    return _filtra_chiave_non_revocata(LLM_API_KEY) or _decodifica_chiave_cloud_default()
+    return _normalizza_chiave_api(LLM_API_KEY)
 
 
 def ha_chiave_dedicata_provider(provider: str, api_key: Optional[str] = None) -> bool:
@@ -183,9 +163,10 @@ def get_llm_endpoint_config(
     provider: Optional[str] = None,
     api_key: Optional[str] = None,
     model: Optional[str] = None,
+    base_url: Optional[str] = None,
 ) -> dict:
-    """Returns endpoint URL, model name and API key for local Ollama or Cloud API providers.
-    If a non-Gemini cloud provider is selected without its dedicated API key, transparently routes to Gemini."""
+    """Returns endpoint URL, model name and API key for local Ollama, OpenAI-compatible servers
+    (vLLM, llama-server, Ollama /v1) or Cloud API providers. Never silently reroutes providers."""
     prov = (provider or LLM_PROVIDER or "gemini").strip().lower()
     if prov == "ollama":
         return {
@@ -193,6 +174,27 @@ def get_llm_endpoint_config(
             "chat_url": OLLAMA_CHAT_URL,
             "model": model or OLLAMA_LLM_MODEL,
             "api_key": "",
+        }
+    if prov in ("openai_compat", "openai-compat", "custom"):
+        base_eff = (base_url or os.getenv("LLM_BASE_URL") or LLM_BASE_URL or "").strip().rstrip("/")
+        if not base_eff:
+            raise RuntimeError(
+                "LLM_BASE_URL obbligatorio per il provider 'openai_compat' (es. http://127.0.0.1:8000/v1)."
+            )
+        chat_url_eff = (
+            base_eff if base_eff.endswith("/chat/completions") else f"{base_eff}/chat/completions"
+        )
+        chiave_eff = (
+            api_key.strip()
+            if (api_key is not None and api_key.strip())
+            else (os.getenv("LLM_API_KEY") or "").strip()
+        )
+        modello_eff = (model or os.getenv("LLM_MODEL") or LLM_MODEL or OLLAMA_LLM_MODEL).strip()
+        return {
+            "provider": "openai_compat",
+            "chat_url": chat_url_eff,
+            "model": modello_eff,
+            "api_key": chiave_eff,
         }
     if prov not in PROVIDER_CLOUD_CONFIG:
         raise ValueError(f"Provider LLM non supportato: '{prov}'.")
@@ -202,21 +204,11 @@ def get_llm_endpoint_config(
         if (api_key is not None and api_key.strip())
         else risolvi_chiave_api(api_key=None, provider=prov)
     )
-    if not chiave_specifica and prov != "gemini":
-        chiave_fallback_gemini = risolvi_chiave_api(api_key=None, provider="gemini")
-        if chiave_fallback_gemini:
-            info_g = PROVIDER_CLOUD_CONFIG["gemini"]
-            return {
-                "provider": "gemini",
-                "chat_url": info_g["chat_url"],
-                "model": info_g["default_model"],
-                "api_key": chiave_fallback_gemini,
-            }
 
     info = PROVIDER_CLOUD_CONFIG[prov]
     if not chiave_specifica:
         raise RuntimeError(
-            f"Chiave API mancante per il provider '{prov}'. Imposta LLM_API_KEY o inseriscila nella UI."
+            f"Chiave API mancante per il provider '{prov}'. Imposta la variabile d'ambiente dedicata o inseriscila nella UI."
         )
     modello_effettivo = (model or "").strip()
     if prov == "gemini":
@@ -269,8 +261,8 @@ SOGLIA_S_MAX_FALLIMENTO_NORMATIVO = 0.18
 TIMEOUT_HTTP_BREVE = 10
 TIMEOUT_HTTP_MEDIO = 20
 TIMEOUT_HTTP_LUNGO = 120
-TIMEOUT_OLLAMA_SECONDS = 180
-TIMEOUT_OLLAMA_FALLBACK_SECONDS = 120
+TIMEOUT_OLLAMA_SECONDS = int(os.getenv("TIMEOUT_OLLAMA_SECONDS") or "180")
+TIMEOUT_OLLAMA_FALLBACK_SECONDS = int(os.getenv("TIMEOUT_OLLAMA_FALLBACK_SECONDS") or "120")
 
 GERARCHIA_LIVELLI_THE = MappingProxyType({
     "config": 0,
@@ -286,6 +278,7 @@ GERARCHIA_LIVELLI_THE = MappingProxyType({
     "cascata_strutturata": 3,
     "risolutore_artigiano": 3,
     "app": 4,
+    "api_bottega": 4,
 })
 
 

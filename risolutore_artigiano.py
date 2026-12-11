@@ -9,6 +9,8 @@ import io
 import json
 import re
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 from types import MappingProxyType
@@ -25,9 +27,11 @@ from config import (
     TIMEOUT_OLLAMA_SECONDS,
 )
 from logging_bottega import log
+from geometria_semaforo import classifica_modalita_metodo, richiede_azione_mutativa_testo
 from grounding_numerico import (
     arrotonda_esatto_el_x8,
     classifica_nodo_tricolore,
+    classifica_tripartita_valori,
     estrai_percentuali_decimal,
     ripara_parola_troncata,
     suddividi_in_pagine_con_continua,
@@ -44,26 +48,117 @@ RADICE_VAULT_DEFAULT = Path(__file__).resolve().parent / "wiki_vault"
 PERCORSO_WIKI_DEFAULT = Path(__file__).resolve().parent / "wiki" / "bottega_llm_wiki.md"
 INTESTAZIONE_WIKI_DEFAULT = "# Bottega — Gen III Personal LLM Wiki\n\n"
 
-_VAULT_MEMORIA_RAM: Dict[str, str] = {}
+_LOCK_SESSIONI_ARTIGIANO = threading.RLock()
+_SESSIONI_VAULT_RAM: Dict[str, Dict[str, str]] = {"default": {}}
+_SESSIONI_CONTINUA_RAM: Dict[str, Dict[str, List[str]]] = {"default": {}}
+_SESSIONI_INDICE_BLOCCO_RAM: Dict[str, Dict[str, int]] = {"default": {}}
+_SESSIONI_LAST_SEEN_ARTIGIANO: Dict[str, float] = {"default": time.monotonic()}
+
+_VAULT_MEMORIA_RAM: Dict[str, str] = _SESSIONI_VAULT_RAM["default"]
 
 
-def svuota_vault_ram() -> None:
-    """Svuota completamente l'archivio del Second Brain conservato in RAM effimera."""
-    _VAULT_MEMORIA_RAM.clear()
+def _normalizza_sid_artigiano(session_id: Optional[str]) -> str:
+    """Normalizza l'identificativo di sessione RAM, ricadendo su 'default' se vuoto."""
+    sid = (session_id or "default").strip()
+    return sid if sid else "default"
+
+
+def _ottieni_vault_sessione(session_id: str = "default") -> Dict[str, str]:
+    """Restituisce il dizionario del vault RAM isolato per la sessione specificata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        _SESSIONI_LAST_SEEN_ARTIGIANO[sid] = time.monotonic()
+        if sid not in _SESSIONI_VAULT_RAM:
+            _SESSIONI_VAULT_RAM[sid] = {}
+        return _SESSIONI_VAULT_RAM[sid]
+
+
+def _ottieni_continua_sessione(session_id: str = "default") -> Dict[str, List[str]]:
+    """Restituisce la coda di continuazione isolata per la sessione specificata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        _SESSIONI_LAST_SEEN_ARTIGIANO[sid] = time.monotonic()
+        if sid not in _SESSIONI_CONTINUA_RAM:
+            _SESSIONI_CONTINUA_RAM[sid] = {}
+        return _SESSIONI_CONTINUA_RAM[sid]
+
+
+def _ottieni_indice_blocco_sessione(session_id: str = "default") -> Dict[str, int]:
+    """Restituisce il cursore dei blocchi letti isolato per la sessione specificata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        _SESSIONI_LAST_SEEN_ARTIGIANO[sid] = time.monotonic()
+        if sid not in _SESSIONI_INDICE_BLOCCO_RAM:
+            _SESSIONI_INDICE_BLOCCO_RAM[sid] = {}
+        return _SESSIONI_INDICE_BLOCCO_RAM[sid]
+
+
+def svuota_vault_ram(session_id: str = "default") -> None:
+    """Svuota completamente l'archivio del Second Brain conservato in RAM effimera per la sola sessione indicata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        if sid in _SESSIONI_VAULT_RAM:
+            _SESSIONI_VAULT_RAM[sid].clear()
+
+
+def svuota_tutte_strutture_sessione(session_id: str = "default") -> None:
+    """Svuota tutte e 5 le strutture RAM effimere esclusivamente per la sessione indicata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    store_pgvector.svuota_sessione_ram(sid)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        if sid in _SESSIONI_VAULT_RAM:
+            _SESSIONI_VAULT_RAM[sid].clear()
+        if sid in _SESSIONI_CONTINUA_RAM:
+            _SESSIONI_CONTINUA_RAM[sid].clear()
+        if sid in _SESSIONI_INDICE_BLOCCO_RAM:
+            _SESSIONI_INDICE_BLOCCO_RAM[sid].clear()
+        if sid != "default":
+            _SESSIONI_LAST_SEEN_ARTIGIANO.pop(sid, None)
+
+
+def pulisci_sessioni_scadute_ram(
+    ttl_secondi: int = 1800,
+    ora_corrente: Optional[float] = None,
+) -> int:
+    """Rimuove le sessioni RAM inattive oltre ttl_secondi da tutti e 5 gli store volatili."""
+    ora = time.monotonic() if ora_corrente is None else float(ora_corrente)
+    rimosse_store = store_pgvector.pulisci_sessioni_scadute_ram(
+        ttl_secondi=ttl_secondi,
+        ora_corrente=ora,
+    )
+    rimosse_art = 0
+    with _LOCK_SESSIONI_ARTIGIANO:
+        scadute = [
+            sid
+            for sid, ts in list(_SESSIONI_LAST_SEEN_ARTIGIANO.items())
+            if sid != "default" and (ora - ts) > ttl_secondi
+        ]
+        for sid in scadute:
+            _SESSIONI_VAULT_RAM.pop(sid, None)
+            _SESSIONI_CONTINUA_RAM.pop(sid, None)
+            _SESSIONI_INDICE_BLOCCO_RAM.pop(sid, None)
+            _SESSIONI_LAST_SEEN_ARTIGIANO.pop(sid, None)
+            rimosse_art += 1
+    return max(rimosse_store, rimosse_art)
 
 
 def _usa_vault_ram(radice_vault: Optional[Path] = None) -> bool:
-    """Restituisce True se operiamo in modalita Web RAM effimera (Zero-Data-Retention), False se locale o test."""
+    """Restituisce True in modalita Web RAM effimera, False se radice su disco o PostgreSQL locale attivo."""
     if radice_vault is not None:
         return False
-    return True
+    return not store_pgvector.e_postgres_locale_attivo()
 
 
-def _scrivi_file_vault(percorso_rel: str, contenuto: str, radice_vault: Optional[Path] = None) -> None:
-    """Scrive un file nel vault in RAM effimera o su disco locale."""
+def _scrivi_file_vault(
+    percorso_rel: str,
+    contenuto: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> None:
+    """Scrive un file nel vault in RAM effimera isolata per session_id o su disco locale."""
     chiave = percorso_rel.replace("\\", "/").lstrip("/")
     if _usa_vault_ram(radice_vault):
-        _VAULT_MEMORIA_RAM[chiave] = contenuto
+        _ottieni_vault_sessione(session_id)[chiave] = contenuto
         return
     radice = Path(radice_vault) if radice_vault is not None else RADICE_VAULT_DEFAULT
     target = radice / percorso_rel
@@ -71,11 +166,15 @@ def _scrivi_file_vault(percorso_rel: str, contenuto: str, radice_vault: Optional
     target.write_text(contenuto, encoding="utf-8")
 
 
-def _leggi_file_vault(percorso_rel: str, radice_vault: Optional[Path] = None) -> Optional[str]:
-    """Legge un file dal vault in RAM effimera o da disco."""
+def _leggi_file_vault(
+    percorso_rel: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> Optional[str]:
+    """Legge un file dal vault in RAM effimera isolata per session_id o da disco."""
     chiave = percorso_rel.replace("\\", "/").lstrip("/")
     if _usa_vault_ram(radice_vault):
-        return _VAULT_MEMORIA_RAM.get(chiave)
+        return _ottieni_vault_sessione(session_id).get(chiave)
     radice = Path(radice_vault) if radice_vault is not None else RADICE_VAULT_DEFAULT
     target = radice / percorso_rel
     if target.is_file():
@@ -86,12 +185,17 @@ def _leggi_file_vault(percorso_rel: str, radice_vault: Optional[Path] = None) ->
     return None
 
 
-def _elenca_file_vault(sottocartella: str, radice_vault: Optional[Path] = None) -> List[Tuple[str, str]]:
+def _elenca_file_vault(
+    sottocartella: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> List[Tuple[str, str]]:
     """Restituisce i file Markdown (nome, contenuto) della sottocartella specificata."""
     prefix = sottocartella.replace("\\", "/").strip("/") + "/"
     if _usa_vault_ram(radice_vault):
+        vault_sess = _ottieni_vault_sessione(session_id)
         ris: List[Tuple[str, str]] = []
-        for k, v in _VAULT_MEMORIA_RAM.items():
+        for k, v in vault_sess.items():
             if k.startswith(prefix) and k.endswith(".md"):
                 nome = k[len(prefix):]
                 if "/" not in nome:
@@ -109,6 +213,26 @@ def _elenca_file_vault(sottocartella: str, radice_vault: Optional[Path] = None) 
             except OSError:
                 pass
     return ris
+
+
+def elenca_tutte_pagine_vault(
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> List[str]:
+    """Restituisce tutti i percorsi relativi wiki/*/*.md presenti nel vault (RAM di sessione o disco)."""
+    if _usa_vault_ram(radice_vault):
+        vault_sess = _ottieni_vault_sessione(session_id)
+        return sorted(
+            k for k in vault_sess.keys()
+            if k.startswith("wiki/") and k.endswith(".md") and k.count("/") >= 2
+        )
+    radice = Path(radice_vault) if radice_vault is not None else RADICE_VAULT_DEFAULT
+    if not (radice / "wiki").is_dir():
+        return []
+    return sorted(
+        str(p.relative_to(radice)).replace("\\", "/")
+        for p in (radice / "wiki").glob("*/*.md")
+    )
 
 ENTITA_TECNICHE_NOTE = frozenset({
     "python", "pytest", "git", "github", "vscode", "vs code", "postgresql", "sql", "ast",
@@ -187,6 +311,62 @@ class SoluzioneArtigiano(BaseModel):
     esperimento_di_verifica_pratica: str = Field(
         description="How to objectively measure whether postcondition R is satisfied"
     )
+    modalita_metodo: str = Field(
+        default="RISPOSTA_DIRETTA",
+        description="Acyclic 3-mode logical router outcome: RISPOSTA_DIRETTA, VERIFICA_MIRATA or PIANO_REVERSIBILE",
+    )
+    stato_epistemico: str = Field(
+        default="VERIFICATO",
+        description="Epistemic status: VERIFICATO, NON_VERIFICATO or ERRORE_STRUMENTO",
+    )
+    esito_diagnostico: str = Field(
+        default="causa_probabile",
+        description="Diagnostic state: causa_probabile, ipotesi_multiple_aperte or dati_insufficienti",
+    )
+    fatti_verificati: List[str] = Field(
+        default_factory=list,
+        description="Facts verified directly from retrieved sources or exact Decimal derivations",
+    )
+    fatti_non_verificati: List[str] = Field(
+        default_factory=list,
+        description="Missing or unverified facts/figures requiring targeted verification",
+    )
+    piano_rollback: str = Field(
+        default="",
+        description="Explicit rollback plan required whenever modalita_metodo is PIANO_REVERSIBILE",
+    )
+
+
+def _rileva_riproposizione_scarti(
+    soluzione: SoluzioneArtigiano,
+    ipotesi_escluse: List[str],
+) -> List[str]:
+    """Rileva se ipotesi_causale_unica o azione_correttiva_singola ripropongono una causa gia' scartata
+    o falsificata sul campo, impedendo cicli o regressioni logiche."""
+    proposta = f"{soluzione.ipotesi_causale_unica} {soluzione.azione_correttiva_singola}".lower()
+    if not proposta.strip():
+        return []
+    riproposte: List[str] = []
+    candidati_scarto = list(ipotesi_escluse or [])
+    for sc in soluzione.elementi_scartati_per_non_fare_mucchio:
+        sc_pulito = re.sub(r"^\[[^\]]+\]\s*", "", str(sc or "")).strip()
+        if sc_pulito and sc_pulito not in candidati_scarto:
+            candidati_scarto.append(sc_pulito)
+
+    for scarto in candidati_scarto:
+        sc_low = scarto.strip().lower()
+        if len(sc_low) < 4:
+            continue
+        if sc_low in proposta:
+            riproposte.append(scarto)
+            continue
+        token_scarto = [
+            t for t in re.findall(r"[a-zA-Z0-9_à-ÿ]{4,}", sc_low)
+            if t not in ("causa", "ipotesi", "verifica", "controllo", "sistema", "problema", "errore")
+        ]
+        if len(token_scarto) >= 2 and all(tok in proposta for tok in token_scarto[:3]):
+            riproposte.append(scarto)
+    return list(dict.fromkeys(riproposte))
 
 
 _ETICHETTE_FALSIFICATA = MappingProxyType({
@@ -386,7 +566,7 @@ def _sintetizza_etichetta_frammento(testo_frammento: str, max_len: int = MAX_CAR
     return tronca_senza_spezzare_parola(compatto, max_len, suffisso="...")
 
 
-_REGISTRO_CONTINUAZIONI_MEMORIA: dict[str, List[str]] = {}
+_REGISTRO_CONTINUAZIONI_MEMORIA: dict[str, List[str]] = _SESSIONI_CONTINUA_RAM["default"]
 
 
 def e_richiesta_continua(testo: str) -> bool:
@@ -404,47 +584,52 @@ def e_richiesta_continua(testo: str) -> bool:
     )
 
 
-def imposta_pagine_continua(dominio: str, pagine: List[str]) -> None:
-    """Saves subsequent continuation pages in memory for sequential retrieval."""
+def imposta_pagine_continua(dominio: str, pagine: List[str], session_id: str = "default") -> None:
+    """Saves subsequent continuation pages in memory isolated per session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        _REGISTRO_CONTINUAZIONI_MEMORIA[dominio] = list(pagine)
-        _REGISTRO_CONTINUAZIONI_MEMORIA["__ultimo__"] = list(pagine)
+        reg = _ottieni_continua_sessione(session_id)
+        reg[dominio] = list(pagine)
+        reg["__ultimo__"] = list(pagine)
 
 
-def estrai_prossima_pagina_continua(dominio: str = "generale") -> Optional[str]:
-    """Pops and returns the next continuation page, or None if no pages are pending."""
+def estrai_prossima_pagina_continua(dominio: str = "generale", session_id: str = "default") -> Optional[str]:
+    """Pops and returns the next continuation page for session_id, or None if no pages are pending."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get(dominio)
+        reg = _ottieni_continua_sessione(session_id)
+        coda = reg.get(dominio)
         if not coda:
-            coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get("__ultimo__")
+            coda = reg.get("__ultimo__")
         if not coda:
             return None
         pagina = coda.pop(0)
-        _REGISTRO_CONTINUAZIONI_MEMORIA["__ultimo__"] = coda
+        reg["__ultimo__"] = coda
         return pagina
 
 
-def ha_pagine_continua_in_sospeso(dominio: str = "generale") -> bool:
-    """Returns True if there are remaining continuation pages waiting for the user."""
+def ha_pagine_continua_in_sospeso(dominio: str = "generale", session_id: str = "default") -> bool:
+    """Returns True if there are remaining continuation pages waiting for session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get(dominio) or _REGISTRO_CONTINUAZIONI_MEMORIA.get("__ultimo__")
+        reg = _ottieni_continua_sessione(session_id)
+        coda = reg.get(dominio) or reg.get("__ultimo__")
         return bool(coda)
 
 
-def conta_pagine_continua_rimanenti(dominio: str = "generale") -> int:
-    """Returns number of remaining continuation pages in queue."""
+def conta_pagine_continua_rimanenti(dominio: str = "generale", session_id: str = "default") -> int:
+    """Returns number of remaining continuation pages in queue for session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get(dominio) or _REGISTRO_CONTINUAZIONI_MEMORIA.get("__ultimo__")
+        reg = _ottieni_continua_sessione(session_id)
+        coda = reg.get(dominio) or reg.get("__ultimo__")
         return len(coda) if coda else 0
 
 
-def svuota_pagine_continua(dominio: Optional[str] = None) -> None:
-    """Clears pending continuation pages from memory."""
+def svuota_pagine_continua(dominio: Optional[str] = None, session_id: str = "default") -> None:
+    """Clears pending continuation pages from memory for session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
+        reg = _ottieni_continua_sessione(session_id)
         if dominio is None:
-            _REGISTRO_CONTINUAZIONI_MEMORIA.clear()
+            reg.clear()
         else:
-            _REGISTRO_CONTINUAZIONI_MEMORIA.pop(dominio, None)
+            reg.pop(dominio, None)
 
 
 def _ripulisci_prefisso_tecnico_frammento(testo: str) -> str:
@@ -1107,55 +1292,17 @@ def _sintetizza_frammenti_lista(frammenti_sub: List[dict], problema: str = "") -
 
 
 def _costruisci_paragrafo_sintesi_logica(problema: str, frammenti_scelti: List[dict]) -> str:
+    """Sintetizza in modo orizzontale e agnostico i punti pertinenti estratti dai frammenti recuperati."""
     if not problema or not frammenti_scelti:
         return ""
     testo_unito_check = "\n".join(f.get("testo", "") for f in frammenti_scelti)
-    testo_unito_low = testo_unito_check.lower()
     prob_basso = problema.lower()
 
-    punti_metodici: List[str] = []
-    if "count" in prob_basso and "null" in prob_basso:
-        punti_metodici.append(
-            "- **Differenza tra `COUNT(*)` e `COUNT(colonna)` e gestione di `NULL`:** "
-            "`COUNT(*)` conta tutte le righe del gruppo (incluse quelle con campi `NULL`), mentre "
-            "`COUNT(colonna)` conta esclusivamente i valori non-NULL presenti in quella specifica colonna "
-            "(restituendo zero sulle righe rimaste a `NULL` dopo una `LEFT JOIN`); inoltre in SQL `NULL` "
-            "rappresenta l'assenza di valore (logica ternaria `UNKNOWN`), perciò il confronto `WHERE colonna = NULL` "
-            "non è mai vero e occorre usare obbligatoriamente `WHERE colonna IS NULL` (o `IS NOT NULL`)."
-        )
-    if any(k in prob_basso for k in ("step over", "step into", "traceback", "f10", "f11")):
-        if "10" in prob_basso or "10" in testo_unito_low:
-            punti_metodici.append(
-                "- **Controllo dell'esecuzione in Debug (`F10` vs `F11`) e lettura del `Traceback`:** "
-                "Sulla riga gialla del breakpoint, **`F10` (`Step Over`)** esegue l'intera istruzione o chiamata "
-                "di funzione fermandosi alla riga successiva, mentre **`F11` (`Step Into`)** entra dentro il corpo "
-                "della funzione chiamata e si ferma alla sua prima riga; quando il programma solleva un'eccezione, "
-                "il **`Traceback` si legge sempre dal basso verso l'alto** partendo dall'ultima riga (tipo di errore "
-                "e messaggio), risalendo al file e alla riga nel proprio codice e infine all'istruzione esatta che ha causato il guasto."
-            )
-        else:
-            punti_metodici.append(
-                "- **Controllo dell'esecuzione in Debug (`Step Over` vs `Step Into`) e lettura del `Traceback`:** "
-                "Sulla riga gialla del breakpoint, **`Step Over`** esegue l'intera istruzione o chiamata di funzione "
-                "fermandosi alla riga successiva, mentre **`Step Into`** entra dentro il corpo della funzione chiamata; "
-                "quando il programma solleva un'eccezione, il **`Traceback` si legge sempre dal basso verso l'alto** "
-                "partendo dall'ultima riga (tipo di errore e messaggio), risalendo al file e alla riga nel proprio codice."
-            )
-    if "venv" in prob_basso and any(k in prob_basso for k in ("gitignore", "requirements", "externally")):
-        punti_metodici.append(
-            "- **Isolamento con `.venv`, protezione del Python di sistema e portabilità tramite `requirements.txt`:** "
-            "L'errore `externally-managed-environment` impedisce a `pip` di modificare i pacchetti globali del sistema operativo; "
-            "creando e attivando `.venv` (`(.venv)` visibile all'inizio del prompt), `pip` installa le librerie nella cartella isolata "
-            "del progetto. La cartella `.venv/` (pesante e legata al sistema operativo locale) va inserita in `.gitignore`, "
-            "mentre nel repository Git si committa solo `requirements.txt` (`pip freeze > requirements.txt`) da cui chiunque "
-            "ricostruisce l'ambiente con `pip install -r requirements.txt`."
-        )
-
-    if "### [Page " not in testo_unito_check and len(frammenti_scelti) < 2 and not punti_metodici:
+    if "### [Page " not in testo_unito_check and len(frammenti_scelti) < 2:
         return ""
 
     termini_prob = _estrai_termini_chiave_chirurgici(problema)
-    if not termini_prob and not punti_metodici:
+    if not termini_prob:
         return ""
     termini_spec = _estrai_ancore_specifiche_domanda(problema)
 
@@ -1193,14 +1340,18 @@ def _costruisci_paragrafo_sintesi_logica(problema: str, frammenti_scelti: List[d
                 idx_ordine += 1
 
     candidati_frasi.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    scelte = list(punti_metodici)
+    scelte: List[str] = []
     for voce in candidati_frasi[:4]:
         riga_v = f"- {voce[2]}"
         if riga_v not in scelte and len(scelte) < 5:
             scelte.append(riga_v)
     if not scelte:
         return ""
-    return "### 🧭 Sintesi Logica e Metodica (Zero Mucchio)\n" + "\n".join(scelte)
+    return (
+        "### 🧭 Sintesi Logica e Metodica (Zero Mucchio)\n"
+        f"- **Quesito:** {_proteggi_count_asterisco_markdown(problema.strip())}\n"
+        + "\n".join(scelte)
+    )
 
 
 def _sintetizza_blocchi_in_markdown_pulito(problema: str, frammenti: List[dict]) -> str:
@@ -1506,20 +1657,24 @@ def _rileva_rifiuto_per_frammenti_non_pertinenti(soluzione: SoluzioneArtigiano) 
     return any(spia in testo_check for spia in _SPIE_DATO_ASSENTE_NEI_FRAMMENTI)
 
 
-_INDICE_ULTIMO_BLOCCO_LETTO_RAM: Dict[str, int] = {}
+_INDICE_ULTIMO_BLOCCO_LETTO_RAM: Dict[str, int] = _SESSIONI_INDICE_BLOCCO_RAM["default"]
 
 
-def approfondisci_sezioni_successive_documento(dominio: str = "generale") -> Optional[str]:
-    """Extracts and synthesizes subsequent unread blocks from the active document in RAM archive."""
-    if not _ARCHIVIO_MEMORIA_RAM:
+def approfondisci_sezioni_successive_documento(
+    dominio: str = "generale",
+    session_id: str = "default",
+) -> Optional[str]:
+    """Extracts and synthesizes subsequent unread blocks from the active document in session RAM archive."""
+    archivio_sess = store_pgvector.ottieni_archivio_ram(session_id)
+    if not archivio_sess:
         return None
     frammenti_dominio = [
-        item for item in _ARCHIVIO_MEMORIA_RAM
+        item for item in archivio_sess
         if item.get("dominio") == dominio and not str(item.get("titolo", "")).startswith("Ricerca:")
     ]
     if not frammenti_dominio:
         frammenti_dominio = [
-            item for item in _ARCHIVIO_MEMORIA_RAM
+            item for item in archivio_sess
             if not str(item.get("titolo", "")).startswith("Ricerca:")
         ]
     if not frammenti_dominio:
@@ -1528,24 +1683,30 @@ def approfondisci_sezioni_successive_documento(dominio: str = "generale") -> Opt
     blocchi_doc = [item for item in frammenti_dominio if item.get("titolo") == titolo_attivo]
     if not blocchi_doc:
         return None
-    indice_corrente = _INDICE_ULTIMO_BLOCCO_LETTO_RAM.get(dominio, 4)
+    indici_sess = _ottieni_indice_blocco_sessione(session_id)
+    indice_corrente = indici_sess.get(dominio, 4)
     if indice_corrente >= len(blocchi_doc):
         return None
     blocchi_succ = blocchi_doc[indice_corrente : indice_corrente + 4]
-    _INDICE_ULTIMO_BLOCCO_LETTO_RAM[dominio] = indice_corrente + 4
+    indici_sess[dominio] = indice_corrente + 4
     if not blocchi_succ:
         return None
     return _sintetizza_blocchi_in_markdown_pulito("Approfondimento sezioni successive", blocchi_succ)
 
 
-def _intercetta_e_eroga_continua(problema: str, dominio: str, lingua_rilevata: str) -> Optional[dict]:
+def _intercetta_e_eroga_continua(
+    problema: str,
+    dominio: str,
+    lingua_rilevata: str,
+    session_id: str = "default",
+) -> Optional[dict]:
     """Se la richiesta e' un comando di continuazione, eroga la pagina successiva o notifica di esaurimento."""
     if not e_richiesta_continua(problema):
         return None
-    prossima_pagina = estrai_prossima_pagina_continua(dominio)
+    prossima_pagina = estrai_prossima_pagina_continua(dominio, session_id=session_id)
     if prossima_pagina is not None:
-        ancora_in_sospeso = ha_pagine_continua_in_sospeso(dominio)
-        pagine_rim = conta_pagine_continua_rimanenti(dominio)
+        ancora_in_sospeso = ha_pagine_continua_in_sospeso(dominio, session_id=session_id)
+        pagine_rim = conta_pagine_continua_rimanenti(dominio, session_id=session_id)
         testo_erogato = ripara_parola_troncata(prossima_pagina)
         return {
             "semaforo": "VERDE",
@@ -1664,12 +1825,12 @@ def _esegui_fase_rojo_con_ricerca(
                 semaforo = rag["semaforo"]
                 if semaforo == "ROJO":
                     rag = {
-                        "semaforo": "VERDE",
-                        "s_max": 0.85,
-                        "s_dominio": 0.80,
+                        "semaforo": "AMBAR",
+                        "s_max": 0.55,
+                        "s_dominio": 0.50,
                         "frammenti": (frammenti_utente_testa + frammenti_esterni_coda)[:6],
                     }
-                    semaforo = "VERDE"
+                    semaforo = "AMBAR"
                 elif frammenti_utente_testa:
                     testi_gia = {f.get("testo") for f in frammenti_utente_testa}
                     coda_rag = [f for f in rag.get("frammenti", []) if f.get("testo") not in testi_gia]
@@ -1829,30 +1990,64 @@ def risolvi_da_artigiano(
     ipotesi_gia_escluse: Optional[List[str]] = None,
     llm_fn: Callable = chiama_ollama_json,
     max_caratteri_turno: int = 4000,
+    session_id: str = "default",
+    tenant_id: str = "default",
 ) -> dict:
-    """Universal closed-loop diagnostic cycle with cross-lingual query translation."""
+    """Universal closed-loop diagnostic cycle with cross-lingual query translation and session/tenant isolation."""
     if not problema or not problema.strip():
         raise ValueError("Violazione EWD401 (Miracolo Escluso): il problema non puo' essere vuoto.")
 
     lingua_rilevata = rileva_lingua_testo(problema)
 
-    risultato_continua = _intercetta_e_eroga_continua(problema, dominio, lingua_rilevata)
+    risultato_continua = _intercetta_e_eroga_continua(
+        problema, dominio, lingua_rilevata, session_id=session_id
+    )
     if risultato_continua is not None:
         return risultato_continua
 
-    _INDICE_ULTIMO_BLOCCO_LETTO_RAM[dominio] = 4
+    _ottieni_indice_blocco_sessione(session_id)[dominio] = 4
 
     blocco_lingua = _istruzione_lingua_tassativa(lingua_rilevata)
     query_multilingua = traduci_query_per_ricerca(problema)
-    if cercatore_esterno_fn is None and _ARCHIVIO_MEMORIA_RAM:
-        _ARCHIVIO_MEMORIA_RAM[:] = [
-            voce for voce in _ARCHIVIO_MEMORIA_RAM
+    archivio_sess = store_pgvector.ottieni_archivio_ram(session_id)
+    if cercatore_esterno_fn is None and archivio_sess:
+        archivio_sess[:] = [
+            voce for voce in archivio_sess
             if not str(voce.get("titolo", "")).startswith("Ricerca:")
         ]
+    errore_strumento_rilevato: str = ""
     try:
-        rag = recupera_con_semaforo(query_multilingua, dominio=dominio, top_k=15)
-    except (psycopg2.Error, requests.exceptions.RequestException, RuntimeError):
+        if recupera_con_semaforo is store_pgvector.recupera_con_semaforo or session_id != "default" or tenant_id != "default":
+            rag = recupera_con_semaforo(
+                query_multilingua,
+                dominio=dominio,
+                top_k=15,
+                tenant_id=tenant_id,
+                session_id=session_id,
+            )
+        else:
+            rag = recupera_con_semaforo(
+                query_multilingua,
+                dominio=dominio,
+                top_k=15,
+            )
+    except (psycopg2.Error, requests.exceptions.RequestException, RuntimeError) as err_rec:
+        errore_strumento_rilevato = f"Errore tecnico recupero archivio: {err_rec}"
         rag = {"semaforo": "ROJO", "s_max": 0.0, "s_dominio": 0.0, "frammenti": []}
+
+    if not errore_strumento_rilevato:
+        ha_pdf_scan = any(
+            "PDF_SCANSIONATO_SENZA_TESTO" in str(item.get("testo", ""))
+            for item in (rag.get("frammenti", []) or archivio_sess)
+        )
+        if ha_pdf_scan and (
+            not rag.get("frammenti")
+            or all("PDF_SCANSIONATO_SENZA_TESTO" in str(f.get("testo", "")) for f in rag.get("frammenti", []))
+        ):
+            errore_strumento_rilevato = (
+                "PDF_SCANSIONATO_SENZA_TESTO: documento scansionato senza strato testuale estraibile localmente."
+            )
+            rag = {"semaforo": "ROJO", "s_max": 0.0, "s_dominio": 0.0, "frammenti": []}
 
     semaforo = rag["semaforo"]
     ricerca_esterna_eseguita = False
@@ -1871,6 +2066,30 @@ def risolvi_da_artigiano(
             llm_fn,
         )
         if risultato_stop is not None:
+            stato_ep_stop = "ERRORE_STRUMENTO" if errore_strumento_rilevato else "NON_VERIFICATO"
+            mod_stop = classifica_modalita_metodo(
+                problema,
+                semaforo="ROJO",
+                ha_cause_multiple=False,
+                stato_epistemico=stato_ep_stop,
+                colore_nodo="GRIGIO",
+            )
+            risultato_stop["stato_epistemico"] = stato_ep_stop
+            risultato_stop["dettaglio_errore_strumento"] = errore_strumento_rilevato
+            risultato_stop["modalita_metodo"] = mod_stop
+            risultato_stop["esito_diagnostico"] = "dati_insufficienti"
+            risultato_stop["fatti_verificati"] = list(
+                risultato_stop.get("risultato", {}).get("fatti_accertati_nel_problema") or []
+            )
+            dato_manc = str(risultato_stop.get("risultato", {}).get("dato_esatto_mancante") or "").strip()
+            risultato_stop["fatti_non_verificati"] = (
+                [errore_strumento_rilevato] if errore_strumento_rilevato else ([dato_manc] if dato_manc else [])
+            )
+            risultato_stop["piano_rollback"] = (
+                "Nessuna modifica applicata: annullare l'operazione o ripristinare lo stato precedente prima di eseguire scritture."
+                if mod_stop == "PIANO_REVERSIBILE"
+                else ""
+            )
             return risultato_stop
 
     _arricchisci_con_prontuario_se_pertinente(
@@ -1947,13 +2166,19 @@ def risolvi_da_artigiano(
                     {"id": 1000 + indice_rec, "testo": f"[{dominio.upper()}] {sez_rec}: {txt_rec}", "similitudine": SOGLIA_S_MAX_RICERCA_EST_SUCCESSO}
                     for indice_rec, (sez_rec, txt_rec) in enumerate(nuovi_blocchi_recupero, start=1)
                 ]
+                e_fonte_ufficiale_verificata = any(
+                    str(sez_r).startswith(("API Wikipedia:", "Prontuario"))
+                    for sez_r, _ in nuovi_blocchi_recupero
+                )
+                semaforo_rec = "VERDE" if e_fonte_ufficiale_verificata else "AMBAR"
+                s_max_rec = SOGLIA_S_MAX_RICERCA_EST_SUCCESSO if e_fonte_ufficiale_verificata else 0.55
                 rag = {
-                    "semaforo": "VERDE",
-                    "s_max": SOGLIA_S_MAX_RICERCA_EST_SUCCESSO,
-                    "s_dominio": 0.90,
+                    "semaforo": semaforo_rec,
+                    "s_max": s_max_rec,
+                    "s_dominio": 0.90 if e_fonte_ufficiale_verificata else 0.50,
                     "frammenti": (frammenti_utente_rec + frammenti_est_rec)[:6],
                 }
-                semaforo = "VERDE"
+                semaforo = semaforo_rec
                 contesto_rag = "\n".join(
                     f"[Frammento {indice_f}] {framm['testo']}" for indice_f, framm in enumerate(rag["frammenti"], start=1)
                 )
@@ -2018,26 +2243,9 @@ def risolvi_da_artigiano(
         f"{soluzione.azione_correttiva_singola}"
     )
     contesto_totale = f"{problema}\n{contesto_rag}"
+    tripartizione_valori = classifica_tripartita_valori(testo_uscita, contesto_totale)
     colore_nodo, cifre_errate = classifica_nodo_tricolore(testo_uscita, contesto_totale, domanda=problema)
     fonte_generazione = "SINTESI_DETERMINISTICA" if sintesi_deterministica_attiva else "LLM_NEURALE"
-
-    if fonte_generazione == "LLM_NEURALE" and cifre_errate:
-        prob_low_num = problema.lower()
-        domanda_finanziaria_o_strumentale = any(
-            k_fin in prob_low_num
-            for k_fin in (
-                "euro", "€", "bar", "%", "fattura", "bilancio", "preventivo",
-                "imposta", "bando", "caldaia", "aliquota", "acconto", "iva",
-                "ires", "irap", "costo", "prezzo", "budget", "voucher", "tasso",
-            )
-        )
-        cifre_non_ordinali = [
-            c for c in cifre_errate
-            if str(c).strip() not in {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
-        ]
-        if not domanda_finanziaria_o_strumentale or not cifre_non_ordinali:
-            cifre_errate = []
-            colore_nodo = "NERO"
 
     pct_uscita = estrai_percentuali_decimal(testo_uscita)
     pct_contesto = estrai_percentuali_decimal(contesto_totale)
@@ -2055,6 +2263,87 @@ def risolvi_da_artigiano(
             "Artigiano: la soluzione ha perso una percentuale ufficiale del contesto",
             extra={"code": "ART_PCT_001"},
         )
+
+    barriera_bloccata = False
+    if colore_nodo == "GRIGIO":
+        barriera_bloccata = True
+        estratto_verificato = "\n".join(
+            f"- {tronca_senza_spezzare_parola(str(f.get('testo', '')).strip(), 220)}"
+            for f in rag.get("frammenti", [])[:3]
+            if str(f.get("testo", "")).strip()
+        )
+        elenco_non_ancorate = ", ".join(cifre_errate) if cifre_errate else "percentuali ufficiali non conservate"
+        soluzione.risposta_finale_discorsiva = (
+            f"BLOCCO WRITE-BARRIER (Nodo GRIGIO): rilevati valori non riscontrati o attribuiti erroneamente "
+            f"nelle fonti ({elenco_non_ancorate}). La prosa non ancorata e' stata bloccata prima della consegna.\n\n"
+            f"Estratti verificati dalle fonti:\n{estratto_verificato}"
+        )
+        log.warning(
+            "Write-Barrier bloccante attivata (Nodo GRIGIO): valori non ancorati=%s",
+            elenco_non_ancorate,
+            extra={"code": "ART_WB_BLOCK_001"},
+        )
+
+    riproposte_scarti = _rileva_riproposizione_scarti(soluzione, escluse_pulite)
+    ha_cause_multiple = bool(
+        "ipotesi multiple" in soluzione.ipotesi_causale_unica.lower()
+        or "cause multiple" in soluzione.ipotesi_causale_unica.lower()
+        or "oppure" in soluzione.ipotesi_causale_unica.lower()
+        or bool(riproposte_scarti)
+    )
+    if errore_strumento_rilevato:
+        stato_epistemico = "ERRORE_STRUMENTO"
+    elif colore_nodo == "NERO" and semaforo == "VERDE" and not riproposte_scarti:
+        stato_epistemico = "VERIFICATO"
+    else:
+        stato_epistemico = "NON_VERIFICATO"
+
+    modalita_metodo = classifica_modalita_metodo(
+        problema,
+        semaforo=semaforo,
+        ha_cause_multiple=ha_cause_multiple,
+        stato_epistemico=stato_epistemico,
+        colore_nodo=colore_nodo,
+    )
+    esito_diagnostico = (
+        "dati_insufficienti"
+        if stato_epistemico == "ERRORE_STRUMENTO" or semaforo == "ROJO"
+        else ("ipotesi_multiple_aperte" if ha_cause_multiple else "causa_probabile")
+    )
+    fatti_verif = list(soluzione.fatti_verificati) if soluzione.fatti_verificati else [
+        tronca_senza_spezzare_parola(str(f.get("testo", "")).strip(), 160)
+        for f in rag.get("frammenti", [])[:3]
+        if str(f.get("testo", "")).strip()
+    ]
+    fatti_non_verif = list(soluzione.fatti_non_verificati)
+    for c_err in cifre_errate:
+        voce_err = f"Valore non riscontrato nelle fonti: {c_err}"
+        if voce_err not in fatti_non_verif:
+            fatti_non_verif.append(voce_err)
+    for rip_sc in riproposte_scarti:
+        voce_rip = f"Riproposizione bloccata di ipotesi gia' scartata/falsificata: {rip_sc}"
+        if voce_rip not in fatti_non_verif:
+            fatti_non_verif.append(voce_rip)
+    if riproposte_scarti:
+        soluzione.risposta_finale_discorsiva = (
+            f"VERIFICA MIRATA OBBLIGATORIA: l'ipotesi proposta ripropone elementi gia' scartati "
+            f"({', '.join(riproposte_scarti)}). Eseguire il controllo discriminante senza ripetere ipotesi escluse.\n\n"
+            f"{soluzione.risposta_finale_discorsiva}"
+        )
+
+    piano_rollback_finale = (soluzione.piano_rollback or "").strip()
+    if modalita_metodo == "PIANO_REVERSIBILE" and not piano_rollback_finale:
+        piano_rollback_finale = (
+            "Ripristinare i file o la configurazione allo stato precedente (es. git restore / backup pre-modifica) "
+            "e rieseguire i controlli di verifica prima di applicare qualsiasi scrittura."
+        )
+
+    soluzione.modalita_metodo = modalita_metodo
+    soluzione.stato_epistemico = stato_epistemico
+    soluzione.esito_diagnostico = esito_diagnostico
+    soluzione.fatti_verificati = fatti_verif
+    soluzione.fatti_non_verificati = fatti_non_verif
+    soluzione.piano_rollback = piano_rollback_finale
 
     sol_dict = soluzione.model_dump()
     risposta_discorsiva_piena = formatta_risposta_artigiano_leggibile(
@@ -2145,6 +2434,16 @@ def risolvi_da_artigiano(
         "risposta_discorsiva": risposta_discorsiva_piena,
         "frammenti_usati": [framm.get("testo", "") for framm in rag.get("frammenti", [])],
         "cifre_non_ancorate": cifre_errate,
+        "tripartizione_valori": tripartizione_valori,
+        "barriera_bloccata": barriera_bloccata,
+        "modalita_metodo": modalita_metodo,
+        "stato_epistemico": stato_epistemico,
+        "dettaglio_errore_strumento": errore_strumento_rilevato,
+        "esito_diagnostico": esito_diagnostico,
+        "fatti_verificati": fatti_verif,
+        "fatti_non_verificati": fatti_non_verif,
+        "piano_rollback": piano_rollback_finale,
+        "riproposizione_scarti_bloccata": bool(riproposte_scarti),
         "sintesi_deterministica_attiva": sintesi_deterministica_attiva,
         "fonte_generazione": fonte_generazione,
     }

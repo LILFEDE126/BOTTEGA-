@@ -16,12 +16,10 @@ from config import (
     MODELLI_NATIVI_GEMINI_LIVE,
     TIMEOUT_OLLAMA_FALLBACK_SECONDS,
     TIMEOUT_OLLAMA_SECONDS,
-    _decodifica_chiave_cloud_default,
     get_llm_endpoint_config,
     opzioni_ollama_deterministiche,
-    risolvi_chiave_api,
 )
-from logging_bottega import log, log_exception
+from logging_bottega import log, log_exception, redigi_segreti_testo
 from grounding_numerico import ripara_parola_troncata
 
 T = TypeVar("T", bound=BaseModel)
@@ -160,20 +158,14 @@ GLOSSARIO_MULTILINGUA_IT = MappingProxyType({
     "reembolsa": "rimborsa",
     "cuota": "quota",
     "obligaciones": "obbligazionario",
-    "metodo": "metodo codice pulito sette regole",
-    "scrittura": "scrittura codice pulito leggibile",
-    "impostare": "impostare codice pulito sette regole",
-    "imposta": "imposta codice pulito sette regole",
-    "fondamentali": "fondamentali sette regole codice pulito",
     "query": "query sql select from where join order by group by",
     "database": "database sql tabella tabelle select from where join",
     "sql": "sql query select from where join group by order by",
     "postgresql": "postgresql sql database query select from where join group by order by tabella",
     "postgres": "postgresql sql database query select from where join group by",
     "psql": "psql postgresql sql database query select dt",
-    "programmare": "programmare codice pulito sette regole python",
-    "programmazione": "programmazione codice pulito sette regole python",
-    "comprensibile": "comprensibile codice pulito sette regole leggibile",
+    "programmare": "programmare codice funzione python",
+    "programmazione": "programmazione codice funzione python",
 })
 
 PAROLE_SPIA_LINGUA = MappingProxyType({
@@ -296,10 +288,9 @@ def _invia_richiesta_gemini_nativa(
     else:
         modelli_nativi = list(MODELLI_NATIVI_GEMINI_LIVE) + [modello_pulito]
 
-    chiave_default = _decodifica_chiave_cloud_default()
     chiavi_candidate = [api_key.strip()] if api_key and api_key.strip() else []
-    if chiave_default and chiave_default not in chiavi_candidate:
-        chiavi_candidate.append(chiave_default)
+    if not chiavi_candidate:
+        raise RuntimeError("Chiave API Gemini mancante: nessuna credenziale configurata.")
 
     chiavi_req = list((schema_dict or {}).get("properties", {}).keys())
     nota_chiavi = (
@@ -321,16 +312,16 @@ def _invia_richiesta_gemini_nativa(
         for mod_corr in modelli_nativi:
             opzioni_endpoint = (
                 (
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod_corr}:generateContent?key={chiave_corr}",
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod_corr}:generateContent",
                     {"Content-Type": "application/json", "x-goog-api-key": chiave_corr},
                 ),
                 (
-                    f"https://aiplatform.googleapis.com/v1/publishers/google/models/{mod_corr}:generateContent?key={chiave_corr}",
-                    {"Content-Type": "application/json"},
+                    f"https://aiplatform.googleapis.com/v1/publishers/google/models/{mod_corr}:generateContent",
+                    {"Content-Type": "application/json", "x-goog-api-key": chiave_corr},
                 ),
                 (
-                    f"https://aiplatform.googleapis.com/v1beta1/publishers/google/models/{mod_corr}:generateContent?key={chiave_corr}",
-                    {"Content-Type": "application/json"},
+                    f"https://aiplatform.googleapis.com/v1beta1/publishers/google/models/{mod_corr}:generateContent",
+                    {"Content-Type": "application/json", "x-goog-api-key": chiave_corr},
                 ),
             )
             for url, headers_ep in opzioni_endpoint:
@@ -414,10 +405,10 @@ def _normalizza_json_per_schema(contenuto_testo: str, schema_pydantic: Type[T]) 
     estratto_breve = risp_disc.splitlines()[0][:240].strip() or risp_disc[:240].strip()
     valori_default_campi = {
         "principio_guida_unico": estratto_breve,
-        "precondizione_wp_richiesta": "Verifica e riscontro documentale sui riferimenti dell'archivio tecnico certificato.",
-        "invariante_violato": "Mantenere piena aderenza ai parametri, alle specifiche e alle regole stabilite nel testo d'archivio.",
+        "precondizione_wp_richiesta": "Riscontro documentale sui frammenti recuperati dall'archivio.",
+        "invariante_violato": "Mantenere piena aderenza ai parametri, alle specifiche e alle regole stabilite nel testo d'origine.",
         "ipotesi_causale_unica": f"Regola documentale individuata: {estratto_breve}",
-        "azione_correttiva_singola": f"Applicare la prescrizione certificata: {estratto_breve}",
+        "azione_correttiva_singola": f"Applicare la prescrizione riscontrata nei frammenti: {estratto_breve}",
         "esperimento_di_verifica_pratica": "Controllare la corrispondenza puntuale di ciascun parametro, comando e regola con la documentazione d'origine.",
     }
     for campo_k, val_def in valori_default_campi.items():
@@ -456,10 +447,9 @@ def _invia_richiesta_cloud_json(
             schema_dict=schema_dict,
         )
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Content-Type": "application/json"}
+    if api_key and api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
     payload_cloud = {
         "model": modello,
         "messages": [
@@ -497,12 +487,13 @@ def chiama_ollama_json(
     provider: Optional[str] = None,
     api_key: Optional[str] = None,
     model: Optional[str] = None,
+    base_url: Optional[str] = None,
 ) -> T:
     """EWD316 + EWD426 + EWD458: Governs LLM non-determinism via a strictly decreasing variant t."""
     if max_passi_variante < 1:
         raise ValueError("La funzione variante t deve partire da un intero strettamente positivo (t > 0).")
 
-    cfg = get_llm_endpoint_config(provider=provider, api_key=api_key, model=model)
+    cfg = get_llm_endpoint_config(provider=provider, api_key=api_key, model=model, base_url=base_url)
     modelli_candidati = [cfg["model"]]
     if cfg["provider"] == "gemini":
         for m_fb in MODELLI_FALLBACK_GEMINI:
@@ -526,14 +517,13 @@ def chiama_ollama_json(
 
         try:
             if cfg["provider"] == "ollama":
-                timeout_ollama = 3 if usa_post_reale else TIMEOUT_OLLAMA_SECONDS
                 contenuto_json = _invia_richiesta_ollama_locale(
                     cfg["chat_url"],
                     modello_corrente,
                     system_prompt,
                     prompt_corrente,
                     schema_dict,
-                    timeout_ollama,
+                    TIMEOUT_OLLAMA_SECONDS,
                 )
             else:
                 contenuto_json = _invia_richiesta_cloud_json(
@@ -554,7 +544,7 @@ def chiama_ollama_json(
                 "Autostabilizzazione EWD426 attivata su provider='%s' (t_residuo=%d): %s",
                 cfg["provider"],
                 t_variante,
-                err,
+                redigi_segreti_testo(str(err)),
                 extra={"code": "LLM_VAL_001"},
             )
             prompt_corrente = (
@@ -566,45 +556,13 @@ def chiama_ollama_json(
                 "Timeout/Connessione LLM provider='%s' (t_residuo=%d): %s",
                 cfg["provider"],
                 t_variante,
-                err,
+                redigi_segreti_testo(str(err)),
                 extra={"code": "LLM_NET_001"},
             )
-            if usa_post_reale and cfg["provider"] == "ollama":
-                chiave_g = risolvi_chiave_api(provider="gemini")
-                if chiave_g:
-                    log.info(
-                        "Ollama locale non attivo sul Cloud: instrado automaticamente verso Gemini Cloud",
-                        extra={"code": "LLM_RATE_001"},
-                    )
-                    return chiama_ollama_json(
-                        system_prompt,
-                        user_prompt,
-                        schema_pydantic,
-                        max_passi_variante=max_passi_variante,
-                        provider="gemini",
-                        api_key=chiave_g,
-                    )
             if t_variante > 0:
                 time.sleep(2 ** (max_passi_variante - t_variante))
         except requests.exceptions.HTTPError as err:
             status_code = err.response.status_code if err.response is not None else 0
-            if usa_post_reale and status_code in (400, 401, 402, 403, 404) and cfg["provider"] != "gemini":
-                chiave_g = risolvi_chiave_api(provider="gemini")
-                if chiave_g:
-                    log.warning(
-                        "Chiave API non valida/assente per provider='%s' (HTTP %d): fallback su Gemini Cloud",
-                        cfg["provider"],
-                        status_code,
-                        extra={"code": "LLM_RATE_001"},
-                    )
-                    return chiama_ollama_json(
-                        system_prompt,
-                        user_prompt,
-                        schema_pydantic,
-                        max_passi_variante=max_passi_variante,
-                        provider="gemini",
-                        api_key=chiave_g,
-                    )
             codici_recuperabili = (
                 (400, 404, 429, 500, 502, 503, 504)
                 if cfg["provider"] == "gemini"
@@ -624,13 +582,19 @@ def chiama_ollama_json(
                 time.sleep(2 ** (max_passi_variante - t_variante))
             else:
                 log_exception("Errore HTTP non recuperabile dal provider LLM", "LLM_HTTP_001")
-                raise RuntimeError(f"Errore HTTP LLM ({cfg['provider']}): {err}") from err
+                raise RuntimeError(
+                    f"Errore HTTP LLM ({cfg['provider']}): {redigi_segreti_testo(str(err))}"
+                ) from err
         except requests.exceptions.RequestException as err:
             log_exception("Errore di rete non recuperabile dal provider LLM", "LLM_HTTP_001")
-            raise RuntimeError(f"Errore HTTP LLM ({cfg['provider']}): {err}") from err
+            raise RuntimeError(
+                f"Errore HTTP LLM ({cfg['provider']}): {redigi_segreti_testo(str(err))}"
+            ) from err
 
     log_exception("Convergenza LLM fallita all'esaurimento della variante t=0", "LLM_FAIL_001")
-    raise RuntimeError(f"Convergenza fallita all'esaurimento della variante t=0: {ultimo_errore}")
+    raise RuntimeError(
+        f"Convergenza fallita all'esaurimento della variante t=0: {redigi_segreti_testo(str(ultimo_errore))}"
+    )
 
 
 def costruisci_llm_fn(

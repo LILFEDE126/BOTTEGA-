@@ -135,14 +135,26 @@ Text inside node labels is sanitized by stripping unescaped double quotes and ba
 Before committing any change to Git, the agent **must** run and pass both verification test batteries:
 
 ```bash
-# 1. Pure Unit Test Battery (45 pure offline tests, zero network, zero DB)
+# 1. Pure Unit Test Battery (55+ pure offline tests, zero network, zero DB)
 python -m pytest -v
 
 # 2. Domain B2B Benchmark (25 real high-density test cases)
-python benchmarks/valuta_benchmark_verticale.py
+python benchmarks/valuta_benchmark_verticale.py --check-only
 ```
 
 ### Acceptance Thresholds
-- **Unit Tests:** 45/45 Passed (100%), 0 Failures, 0 AST comment violations.
+- **Unit Tests:** 100% Passed (0 Failures, 0 Skipped, 0 AST comment violations).
 - **B2B Benchmark:** 25/25 Passed (100%), Average latency $< 150\text{ ms}$, 0 relational barrier violations.
 - **Vault Hygiene:** `wiki_vault/wiki/synthesis/` must remain clean after test runs.
+
+### Formal Guarantees & Boundaries
+
+| Proprietà verificata | Ipotesi richieste | Perimetro | Test | Casi esclusi |
+| :--- | :--- | :--- | :--- | :--- |
+| Gerarchia aciclica `EWD196` (Livelli 0..4) | Moduli registrati in `GERARCHIA_LIVELLI_THE` | Tutti i moduli `.py` core | `test_gerarchia_aciclica_the_ewd196_sui_file_reali` | Script esterni in `benchmarks/` |
+| Zero segreti hardcoded & redazione log/UI | Chiavi fornite via env/`st.secrets`/sessione | Tutti i moduli `.py` core | `test_zero_segreti_base64_url_key_e_clean_room_nei_sorgenti` | Policy di conservazione lato provider cloud terzi |
+| Isolamento RAM (`session_id`) & PostgreSQL (`tenant_id`) | Session ID univoco UI / parametro `tenant_id` | 5 store volatili + tabelle PG | `test_isolamento_concorrente_ram_session_id_e_ttl_wipe`, `test_isolamento_multitenant_postgres_sql_ddl_idempotente_e_unique_composito` | Condivisione manuale dello stesso `session_id` |
+| Write-Barrier bloccante (segni, unità, derivati `Decimal`) | Numeri/unità espressi in forma standard | Output discorsivo e campi strutturati | `test_write_barrier_bloccante_senza_bypass_segni_unita_liste_e_tripartizione_valori` | Numeri scritti esclusivamente in lettere |
+| Router DAG 3 modalità & 3 stati epistemici | Invocazione tramite `risolvi_da_artigiano` | Lettura, verifica, azioni mutative | `test_router_logico_condizionale_3_modalita_dag_zero_loop`, `test_distinzione_epistemica_errore_strumento_vs_dato_assente` | Esecuzione autonoma di scritture (sempre bloccata) |
+
+> **Nota sul peso RRF `1.3` (`PESO_FTS_SIMPLE`):** il peso `1.3` favorisce il match lessicale esatto rispetto a un singolo rank equivalente vettoriale (`1.0`), ma non garantisce la prevalenza matematica contro un documento che ottiene contemporaneamente rank 1 su due liste (`1.0 + 1.0 = 2.0 > 1.3`).

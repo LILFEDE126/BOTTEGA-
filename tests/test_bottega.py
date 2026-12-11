@@ -243,7 +243,7 @@ def test_valuta_semaforo_guarded_commands_ewd472():
     ) == ("AMBAR", 0.50)
 
 
-def test_verifica_grounding_numerico_quattro_categorie_jiso():
+def test_verifica_grounding_numerico_quattro_categorie_doganali():
     contesto = (
         "Codice TARIC 7604210000: dazio ordinario 7.50%, antidumping 32,10 % dal 2021, "
         "export pari a 20.528.272,00 EUR nel 2026."
@@ -1120,24 +1120,23 @@ def test_guardia_anti_trappola_polisemica_blocca_falso_verde_su_ragioneria(monke
     store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
 
 
-def test_isolamento_chiavi_provider_e_routing_trasparente_su_gemini(monkeypatch):
+def test_isolamento_chiavi_provider_e_divieto_routing_silenzioso_su_gemini(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("LLM_API_KEY", "AQ.ChiaveSoloPerGoogleGemini")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-only-token")
 
+    assert not hasattr(config, "_decodifica_chiave_cloud_default")
     assert config.ha_chiave_dedicata_provider("gemini") is True
-    assert len(config._decodifica_chiave_cloud_default()) > 0
-    assert config._decodifica_chiave_cloud_default().startswith("AQ.")
     assert config.ha_chiave_dedicata_provider("deepseek") is False
     assert config.ha_chiave_dedicata_provider("openai") is False
     assert config.ha_chiave_dedicata_provider("groq") is False
     assert config.ha_chiave_dedicata_provider("ollama") is False
 
-    cfg_ds_senza_chiave = config.get_llm_endpoint_config(provider="deepseek", api_key=None)
-    assert cfg_ds_senza_chiave["provider"] == "gemini"
-    assert "generativelanguage.googleapis.com" in cfg_ds_senza_chiave["chat_url"]
+    with pytest.raises(RuntimeError):
+        config.get_llm_endpoint_config(provider="deepseek", api_key=None)
 
     cfg_ds_con_chiave = config.get_llm_endpoint_config(provider="deepseek", api_key="sk-deepseek-reale")
     assert cfg_ds_con_chiave["provider"] == "deepseek"
@@ -1576,13 +1575,13 @@ def test_gen2_agentic_search_pulizia_markdown_slide_e_gen3_wiki(monkeypatch):
     pulito = store_pgvector.normalizza_spazi_testo_pdf(testo_corrotto)
     assert pulito == "Sette regole per tutti, difficile e biglietto\nNuova riga."
 
-    assert store_pgvector._e_slide_rumore_o_indice("/ AGENDA DEL GIORNO 2\nOggi dalle 9 alle 18") is True
-    assert store_pgvector._e_slide_rumore_o_indice("APPENDICE\nSOLO PER PREPARARE · NON SI PROIETTA") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Sette regole per chi legge\n01 Nomi che dicono cosa contengono") is False
-    assert store_pgvector._e_slide_rumore_o_indice("IL METODO · A OGNI TAPPA\nscrivete al posto di pass") is True
-    assert store_pgvector._e_slide_rumore_o_indice("LE SQUADRE · TAPPA PER TAPPA\nChi fa cosa nel team") is True
-    assert store_pgvector._e_slide_rumore_o_indice("LE REGOLE DI OGGI\n1. Niente AI: Copilot spento\n2. Ognuno tocca solo il suo file") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Binario 9¾: chi sale?\nTutti a bordo per la prima tappa") is True
+    assert store_pgvector._e_slide_rumore_o_indice("/ AGENDA DEL GIORNO 2\nOggi dalle 9 alle 18", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("APPENDICE\nSOLO PER PREPARARE · NON SI PROIETTA", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Sette regole per chi legge\n01 Nomi che dicono cosa contengono", profilo_pulizia="slide_didattiche") is False
+    assert store_pgvector._e_slide_rumore_o_indice("IL METODO · A OGNI TAPPA\nscrivete al posto di pass", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("LE SQUADRE · TAPPA PER TAPPA\nChi fa cosa nel team", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("LE REGOLE DI OGGI\n1. Niente AI: Copilot spento\n2. Ognuno tocca solo il suo file", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Binario 9¾: chi sale?\nTutti a bordo per la prima tappa", profilo_pulizia="slide_didattiche") is True
 
     match_interi = grounding_numerico.PATRON_INTERI_TECNICI.findall("da 1 a 5")
     assert "1" not in match_interi
@@ -1870,11 +1869,12 @@ def test_riparazione_ligature_ruff_camelcase_e_slug_wiki_puliti():
 
 def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresql():
     assert store_pgvector._e_slide_rumore_o_indice(
-        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz Pick Answer"
+        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz Pick Answer",
+        profilo_pulizia="slide_didattiche",
     ) is True
-    assert store_pgvector._e_slide_rumore_o_indice("VOCI DELLA RUOTA · I 15 NOMI") is True
-    assert store_pgvector._e_slide_rumore_o_indice("nel mazzo delle carte") is True
-    assert store_pgvector._e_slide_rumore_o_indice("bonus velocità per risposte rapide") is True
+    assert store_pgvector._e_slide_rumore_o_indice("VOCI DELLA RUOTA · I 15 NOMI", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("nel mazzo delle carte", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("bonus velocità per risposte rapide", profilo_pulizia="slide_didattiche") is True
 
     import grounding_numerico
     assert hasattr(grounding_numerico, "Dict")
@@ -1935,9 +1935,8 @@ def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresq
     assert "sudo apt install" not in risp
     assert "createdb" not in risp
 
-    chiave_def = config._decodifica_chiave_cloud_default()
-    assert chiave_def.startswith("AQ.Ab8RN6IYTB8HUrs996KYjxE") and chiave_def.endswith("CftRnvhF3-Eg") and len(chiave_def) == 53
-    assert config.risolvi_chiave_api(api_key="AQ.Ab8RN6KkqudHR_revocata", provider="gemini") == chiave_def
+    assert not hasattr(config, "_decodifica_chiave_cloud_default")
+    assert isinstance(config.risolvi_chiave_api(api_key="", provider="gemini"), str)
     assert risolutore_artigiano._e_riga_codice_python("raise dentro la funzione, try fuori") is False
     assert risolutore_artigiano._e_riga_codice_python("return non viene mai eseguito") is False
     assert risolutore_artigiano._e_riga_codice_python("verde = indizio") is False
@@ -2078,9 +2077,9 @@ def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresq
 
     cfg_g_v24 = config.get_llm_endpoint_config(provider="gemini", model="qwen2.5-coder:7b")
     assert cfg_g_v24["model"].startswith("gemini-")
-    assert store_pgvector._e_slide_rumore_o_indice("Il Club dei Duellanti Ron contro Hermione rictusempra") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Il motto per le sciarpe") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Driver e navigator") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Il Club dei Duellanti Ron contro Hermione rictusempra", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Il motto per le sciarpe", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Driver e navigator", profilo_pulizia="slide_didattiche") is True
     assert risolutore_artigiano._bilancia_asterischi_markdown("**I guai più") == "I guai più"
     assert risolutore_artigiano._e_riga_incompleta_o_troncata("salva e") is True
     assert esito.get("fonte_generazione") in ("LLM_NEURALE", "SINTESI_DETERMINISTICA")
@@ -2453,6 +2452,706 @@ def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresq
     assert "Certificazione Matematica Completata" in str(esito_4c_verde_v34["valutazione_llm_markdown"])
 
     store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
+
+
+def test_zero_segreti_base64_url_key_e_clean_room_nei_sorgenti():
+    import logging as std_logging
+    import pathlib
+    import re
+    import logging_bottega
+
+    radice = pathlib.Path(config.__file__).resolve().parent
+    pattern_vietati = [
+        "_PARTI_CHIAVE_" + "CLOUD_DEFAULT",
+        "QVEuQW" + "I4Uk42",
+        "QUl6Y" + "VN5",
+        "AQ." + "Ab8RN6",
+        "?key" + "=",
+        "JISO_LOG" + "_FORMAT",
+        "Riccardo " + "Di Ganci",
+        "David" + "e " + "Lista",
+    ]
+    regex_segreti_reali = [
+        re.compile("AQ" + r"\.[A-Za-z0-9_\-.]{10,}"),
+        re.compile("AIza" + r"Sy[A-Za-z0-9_\-]{10,}"),
+        re.compile("gsk" + r"_[A-Za-z0-9_\-]{10,}"),
+    ]
+    for nome_modulo in config.GERARCHIA_LIVELLI_THE:
+        percorso = radice / f"{nome_modulo}.py"
+        contenuto = percorso.read_text(encoding="utf-8")
+        for pat in pattern_vietati:
+            assert pat not in contenuto, f"Pattern vietato {pat!r} trovato in {nome_modulo}.py"
+        for rx in regex_segreti_reali:
+            assert rx.search(contenuto) is None, f"Chiave segreta trovata in {nome_modulo}.py"
+
+    campione_segreti = (
+        "url=https://example.test/v1?key=SegretoURL123 "
+        "auth=Bearer tok_segreto_abc "
+        "g=" + "AQ." + "Ab8RN6TokenFinto123 "
+        "a=" + "AIza" + "SyFakeKey000111222 "
+        "q=" + "gsk" + "_FakeGroqKey999 "
+        "o=" + "sk-" + "FakeOpenAIKey888"
+    )
+    redatto = logging_bottega.redigi_segreti_testo(campione_segreti)
+    assert "SegretoURL123" not in redatto
+    assert "tok_segreto_abc" not in redatto
+    assert "Ab8RN6TokenFinto123" not in redatto
+    assert "SyFakeKey000111222" not in redatto
+    assert "FakeGroqKey999" not in redatto
+    assert "FakeOpenAIKey888" not in redatto
+    assert redatto.count("[REDACTED]") >= 6
+
+    rec = std_logging.LogRecord(
+        name="bottega.test",
+        level=std_logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="Errore chiamando %s",
+        args=(campione_segreti,),
+        exc_info=None,
+    )
+    out_json = logging_bottega.FormatterJSON().format(rec)
+    out_text = logging_bottega.FormatterText().format(rec)
+    assert "SegretoURL123" not in out_json and "[REDACTED]" in out_json
+    assert "SegretoURL123" not in out_text and "[REDACTED]" in out_text
+
+
+def test_nessuna_esfiltrazione_cloud_su_ollama_timeout_o_pdf_povero_numeri(monkeypatch):
+    url_chiamati = []
+
+    def finto_post_timeout(url, json=None, headers=None, timeout=10):
+        url_chiamati.append(url)
+        raise requests.exceptions.Timeout("Ollama locale timeout simulato")
+
+    monkeypatch.setattr(client_ollama.requests, "post", finto_post_timeout)
+
+    from pydantic import BaseModel
+
+    class _SchemaMinimo(BaseModel):
+        esito: str
+
+    with pytest.raises(RuntimeError) as exc_info:
+        client_ollama.chiama_ollama_json(
+            "Sistema di test",
+            "Prompt di test",
+            _SchemaMinimo,
+            max_passi_variante=1,
+            provider="ollama",
+            model="qwen2.5:7b",
+        )
+    assert "googleapis.com" not in " ".join(url_chiamati)
+    assert "timeout" in str(exc_info.value).lower() or "raggiungibile" in str(exc_info.value).lower() or "ollama" in str(exc_info.value).lower()
+
+    url_ocr_chiamati = []
+
+    def finto_post_ocr(url, json=None, headers=None, timeout=10):
+        url_ocr_chiamati.append(url)
+        raise AssertionError("OCR cloud non deve essere chiamato con consenti_ocr_cloud=False")
+
+    monkeypatch.setattr(store_pgvector.requests, "post", finto_post_ocr)
+
+    class _FintaPaginaVuota:
+        def extract_text(self):
+            return "   "
+
+    class _FintoPdfVuoto:
+        pages = [_FintaPaginaVuota()]
+
+    monkeypatch.setattr(store_pgvector, "PdfReader", lambda _bio: _FintoPdfVuoto())
+    blocchi_scan = store_pgvector.estrai_blocchi_documento(
+        "scansione.pdf",
+        b"%PDF-1.4 finto scansionato",
+        consenti_ocr_cloud=False,
+    )
+    assert len(url_ocr_chiamati) == 0
+    assert any("PDF_SCANSIONATO_SENZA_TESTO" in testo for _, testo in blocchi_scan)
+
+    class _FintaPaginaTestoSenzaCifre:
+        def extract_text(self):
+            return (
+                "Verbale di assemblea ordinaria societa Alfa senza numeri tabellari "
+                "ma con testo leggibile superiore a trenta caratteri per verifica locale."
+            )
+
+    class _FintoPdfTesto:
+        pages = [_FintaPaginaTestoSenzaCifre()]
+
+    monkeypatch.setattr(store_pgvector, "PdfReader", lambda _bio: _FintoPdfTesto())
+    blocchi_testo = store_pgvector.estrai_blocchi_documento(
+        "verbale.pdf",
+        b"%PDF-1.4 finto testuale",
+        consenti_ocr_cloud=False,
+    )
+    assert len(url_ocr_chiamati) == 0
+    assert any("Verbale di assemblea" in testo for _, testo in blocchi_testo)
+
+
+def test_isolamento_concorrente_ram_session_id_e_ttl_wipe(monkeypatch):
+    import time as std_time
+
+    def finto_conn(**kwargs):
+        raise store_pgvector.psycopg2.OperationalError("PostgreSQL locale non attivo")
+
+    monkeypatch.setattr(store_pgvector.psycopg2, "connect", finto_conn)
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(store_pgvector, "_SONDA_POSTGRES_ESEGUITA", True)
+
+    sid_a = "sess_A_test_iso"
+    sid_b = "sess_B_test_iso"
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_a)
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
+
+    store_pgvector.incasella_e_salva(
+        "finanza", "doc_A.txt", [("Sez 1", "Capitale sess A pari a 12345 EUR")], session_id=sid_a
+    )
+    store_pgvector.incasella_e_salva(
+        "finanza", "doc_B.txt", [("Sez 1", "Capitale sess B pari a 99999 EUR")], session_id=sid_b
+    )
+    store_pgvector.ottieni_cache_blocchi_ram(sid_a)["doc_a:sha1"] = [("P1", "Testo A")]
+    store_pgvector.ottieni_cache_blocchi_ram(sid_b)["doc_b:sha2"] = [("P1", "Testo B")]
+    store_pgvector.ottieni_cache_audit_ram(sid_a)["sha_audit_a"] = [(1, "Audit A")]
+    store_pgvector.ottieni_cache_audit_ram(sid_b)["sha_audit_b"] = [(1, "Audit B")]
+    risolutore_artigiano._scrivi_file_vault("wiki/sources/a.md", "# A", session_id=sid_a)
+    risolutore_artigiano._scrivi_file_vault("wiki/sources/b.md", "# B", session_id=sid_b)
+    risolutore_artigiano.imposta_pagine_continua("finanza", ["Pag A2"], session_id=sid_a)
+    risolutore_artigiano.imposta_pagine_continua("finanza", ["Pag B2"], session_id=sid_b)
+    risolutore_artigiano._ottieni_indice_blocco_sessione(sid_a)["finanza"] = 8
+    risolutore_artigiano._ottieni_indice_blocco_sessione(sid_b)["finanza"] = 12
+
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
+
+    assert len(store_pgvector.ottieni_archivio_ram(sid_b)) == 0
+    assert len(store_pgvector.ottieni_cache_blocchi_ram(sid_b)) == 0
+    assert len(store_pgvector.ottieni_cache_audit_ram(sid_b)) == 0
+    assert risolutore_artigiano._leggi_file_vault("wiki/sources/b.md", session_id=sid_b) is None
+    assert risolutore_artigiano.ha_pagine_continua_in_sospeso("finanza", session_id=sid_b) is False
+
+    assert len(store_pgvector.ottieni_archivio_ram(sid_a)) == 1
+    assert "doc_a:sha1" in store_pgvector.ottieni_cache_blocchi_ram(sid_a)
+    assert "sha_audit_a" in store_pgvector.ottieni_cache_audit_ram(sid_a)
+    assert risolutore_artigiano._leggi_file_vault("wiki/sources/a.md", session_id=sid_a) == "# A"
+    assert risolutore_artigiano.ha_pagine_continua_in_sospeso("finanza", session_id=sid_a) is True
+    assert risolutore_artigiano._ottieni_indice_blocco_sessione(sid_a)["finanza"] == 8
+
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_a)
+    assert len(store_pgvector.ottieni_archivio_ram(sid_a)) == 0
+    assert len(store_pgvector.ottieni_cache_blocchi_ram(sid_a)) == 0
+    assert len(store_pgvector.ottieni_cache_audit_ram(sid_a)) == 0
+    assert risolutore_artigiano._leggi_file_vault("wiki/sources/a.md", session_id=sid_a) is None
+    assert risolutore_artigiano.ha_pagine_continua_in_sospeso("finanza", session_id=sid_a) is False
+
+    sid_ttl = "sess_TTL_scaduta"
+    store_pgvector.ottieni_archivio_ram(sid_ttl).append({"id": 1, "testo": "Effimero"})
+    risolutore_artigiano._scrivi_file_vault("wiki/sources/ttl.md", "# TTL", session_id=sid_ttl)
+    rimosse = risolutore_artigiano.pulisci_sessioni_scadute_ram(
+        ttl_secondi=60,
+        ora_corrente=std_time.monotonic() + 3600.0,
+    )
+    assert rimosse >= 1
+    assert sid_ttl not in store_pgvector._SESSIONI_ARCHIVIO_RAM
+    assert "default" in store_pgvector._SESSIONI_ARCHIVIO_RAM
+
+
+def test_isolamento_multitenant_postgres_sql_ddl_idempotente_e_unique_composito(monkeypatch):
+    query_eseguite = []
+
+    class _FintoCursore:
+        def __init__(self):
+            self._ultimo_sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._ultimo_sql = str(sql)
+            query_eseguite.append((str(sql), params))
+
+        def fetchone(self):
+            if "AVG(embedding)" in self._ultimo_sql:
+                return ("[1.0, 0.0]", 1)
+            if "SELECT embedding::text FROM dominio_centroidi" in self._ultimo_sql:
+                return None
+            return (1,)
+
+        def fetchall(self):
+            return []
+
+    class _FintaConnessione:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _FintoCursore()
+
+        def close(self):
+            return None
+
+    def finto_execute_values(cur, sql, argslist, template=None):
+        query_eseguite.append((str(sql), list(argslist)))
+
+    monkeypatch.setattr(store_pgvector.psycopg2, "connect", lambda **kwargs: _FintaConnessione())
+    monkeypatch.setattr(store_pgvector, "register_vector", lambda conn: None)
+    monkeypatch.setattr(store_pgvector, "execute_values", finto_execute_values)
+
+    store_pgvector.inizializza_schema()
+    ddl_eseguito = query_eseguite[0][0]
+    assert "DO $$" in ddl_eseguito
+    assert "DROP CONSTRAINT" in ddl_eseguito
+    assert "UNIQUE (tenant_id, hash_text)" in ddl_eseguito
+    assert "PRIMARY KEY (tenant_id, dominio)" in ddl_eseguito
+    assert "ADD COLUMN IF NOT EXISTS tenant_id" in ddl_eseguito
+
+    query_eseguite.clear()
+    store_pgvector.incasella_e_salva(
+        "finanza",
+        "contratto.pdf",
+        [("Pag 1", "Importo 1000 EUR")],
+        tenant_id="tenant_alpha",
+        session_id="sess_pg_test",
+    )
+    sql_ingest = "\n".join(s for s, _ in query_eseguite)
+    assert "ON CONFLICT (tenant_id, hash_text) DO NOTHING" in sql_ingest
+    assert "ON CONFLICT (tenant_id, dominio) DO UPDATE" in sql_ingest
+
+    query_eseguite.clear()
+    store_pgvector.recupera_con_semaforo(
+        "Importo 1000 EUR",
+        "finanza",
+        top_k=3,
+        tenant_id="tenant_alpha",
+        session_id="sess_pg_test",
+    )
+    query_select_mem = [(s, p) for s, p in query_eseguite if "FROM memoria_bottega" in s]
+    assert len(query_select_mem) == 3
+    for sql_q, params_q in query_select_mem:
+        pos_where = sql_q.upper().find("WHERE TENANT_ID = %S")
+        pos_order = sql_q.upper().find("ORDER BY")
+        assert pos_where != -1 and pos_order != -1 and pos_where < pos_order
+        assert params_q is not None and "tenant_alpha" in params_q
+
+    risolutore_artigiano.svuota_tutte_strutture_sessione("sess_pg_test")
+
+
+def test_glossario_imposta_non_inquina_query_fiscali_e_zero_falso_verde_a_zero_match(monkeypatch):
+    query_fiscale = "Qual e l'aliquota dell'imposta sostitutiva sul TFR?"
+    query_tradotta = client_ollama.traduci_query_per_ricerca(query_fiscale)
+    assert "sette regole" not in query_tradotta.lower()
+    assert "codice pulito" not in query_tradotta.lower()
+    assert "imposta" not in store_pgvector.STOPWORDS_RICERCA_COMUNI
+
+    assert store_pgvector._e_slide_rumore_o_indice(
+        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz"
+    ) is False
+    assert store_pgvector._e_slide_rumore_o_indice(
+        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz",
+        profilo_pulizia="slide_didattiche",
+    ) is True
+
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(store_pgvector, "_SONDA_POSTGRES_ESEGUITA", True)
+    sid_zero = "sess_zero_match_test"
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_zero)
+    store_pgvector.incasella_e_salva(
+        "generale",
+        "manuale_caldaia.pdf",
+        [("Pag 1", "Valvola sicurezza pressione nominale 3.0 bar temperatura massima 90 gradi.")],
+        session_id=sid_zero,
+    )
+    esito_off = store_pgvector.recupera_con_semaforo(
+        "Come si allevano i pinguini imperatore in Antartide?",
+        dominio="generale",
+        top_k=3,
+        session_id=sid_zero,
+    )
+    assert esito_off["semaforo"] == "ROJO"
+    assert esito_off["frammenti"] == []
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_zero)
+
+
+def test_write_barrier_bloccante_senza_bypass_segni_unita_liste_e_tripartizione_valori(monkeypatch):
+    contesto_segno = "Scostamento trimestrale registrato: +37,44% su base annua (intervallo 15-20 giorni, periodo 2024-2026, codice ERR-42, art. 2435-bis, range 10-15.000 EUR)."
+    col_segno, err_segno = grounding_numerico.classifica_nodo_tricolore(
+        "Lo scostamento registrato e' -37,44%.", contesto_segno
+    )
+    assert col_segno == "GRIGIO"
+    assert "-37.44%" in err_segno
+
+    col_range, err_range = grounding_numerico.classifica_nodo_tricolore(
+        "1. Intervallo operativo 15-20 giorni nel periodo 2024-2026.\n"
+        "2. Codice ERR-42 e art. 2435-bis con fascia 10-15.000 EUR e variazione 37,44%.",
+        contesto_segno,
+    )
+    assert col_range == "NERO"
+    assert err_range == []
+
+    col_unita, err_unita = grounding_numerico.classifica_nodo_tricolore(
+        "Prezzo unitario pari a 12,50 l/h.",
+        "Prezzo unitario certificato: 12,50 EUR/kg.",
+    )
+    assert col_unita == "GRIGIO"
+    assert any("l/h" in e for e in err_unita)
+
+    trip = grounding_numerico.classifica_tripartita_valori(
+        "Prezzo 100,00 EUR per 3 unita: totale 300,00 EUR, errore inventato 999,99 EUR.",
+        "Listino: prezzo unitario 100,00 EUR, quantita 3 unita.",
+    )
+    assert "100.00" in trip["valori_trovati"]
+    assert "300.00" in trip["valori_calcolati"]
+    assert "999.99" in trip["valori_non_verificati"]
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.90,
+            "s_dominio": 0.85,
+            "frammenti": [
+                {
+                    "id": 1,
+                    "titolo": "manuale_termico.pdf",
+                    "testo": "Modello Alpha temperatura operativa nominale 85,0 °C. Modello Beta temperatura 120,5 °C.",
+                }
+            ],
+        },
+    )
+
+    def finto_llm_allucinato(_sys, _usr, schema):
+        return schema(
+            principio_guida_unico="Temperatura nominale Modello Alpha",
+            elementi_scartati_per_non_fare_mucchio=["Modello Beta"],
+            precondizione_wp_richiesta="Sensore tarato",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Modello Alpha opera a 120,5 °C",
+            azione_correttiva_singola="Impostare soglia a 120,5 °C",
+            esperimento_di_verifica_pratica="Leggere termometro",
+            risposta_finale_discorsiva="Il Modello Alpha lavora a 120,5 °C.",
+        )
+
+    esito_blocco = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la temperatura operativa del Modello Alpha?",
+        dominio="tecnico",
+        llm_fn=finto_llm_allucinato,
+    )
+    assert esito_blocco["colore_nodo_ewd496a"] == "GRIGIO"
+    assert esito_blocco["barriera_bloccata"] is True
+    assert "BLOCCO WRITE-BARRIER" in esito_blocco["risposta_discorsiva"]
+
+
+def test_blocco_auto_grounding_enciclopedico_e_separazione_fonti_web(monkeypatch):
+    assert not hasattr(seed_bottega, "_cerca_tramite_gemini_enciclopedico")
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "ROJO",
+            "s_max": 0.10,
+            "s_dominio": 0.10,
+            "frammenti": [],
+        },
+    )
+    monkeypatch.setattr(risolutore_artigiano, "incasella_e_salva", lambda *a, **kw: 1)
+
+    def finto_llm_web(_sys, _usr, schema):
+        if schema is risolutore_artigiano.PianoRicercaArtigiano:
+            return schema(
+                fatti_accertati_nel_problema=["Richiesta norma esterna"],
+                dato_esatto_mancante="Norma ISO 99999",
+                query_chirurgica_esterna="norma iso 99999 parametro tecnico",
+                ispezione_preliminare_sul_campo="Verificare specifica",
+            )
+        return schema(
+            principio_guida_unico="Estratto web opt-in su norma ISO 99999",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Verifica diretta fonte primaria",
+            invariante_violato="Dato assente in archivio locale",
+            ipotesi_causale_unica="Parametro da fonte web esterna",
+            azione_correttiva_singola="Verificare documento ufficiale",
+            esperimento_di_verifica_pratica="Controllare bollettino ISO",
+            risposta_finale_discorsiva="Secondo la fonte web esterna la norma ISO 99999 definisce il parametro tecnico.",
+        )
+
+    esito_web = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e il parametro della norma ISO 99999?",
+        dominio="generale",
+        cercatore_esterno_fn=lambda _q: [
+            ("Web Esterno", "La norma ISO 99999 definisce il parametro tecnico di sicurezza.")
+        ],
+        llm_fn=finto_llm_web,
+    )
+    assert esito_web["ricerca_esterna_eseguita"] is True
+    assert esito_web["semaforo"] != "VERDE"
+    assert esito_web["semaforo"] == "AMBAR"
+    assert esito_web["s_max"] <= 0.60
+
+
+def test_router_logico_condizionale_3_modalita_dag_zero_loop(monkeypatch):
+    import geometria_semaforo
+
+    assert geometria_semaforo.classifica_modalita_metodo(
+        "Qual e la pressione nominale della caldaia?",
+        semaforo="VERDE",
+        ha_cause_multiple=False,
+        stato_epistemico="VERIFICATO",
+        colore_nodo="NERO",
+    ) == "RISPOSTA_DIRETTA"
+
+    assert geometria_semaforo.classifica_modalita_metodo(
+        "Perche cala la pressione?",
+        semaforo="AMBAR",
+        ha_cause_multiple=True,
+        stato_epistemico="NON_VERIFICATO",
+        colore_nodo="NERO",
+    ) == "VERIFICA_MIRATA"
+
+    assert geometria_semaforo.classifica_modalita_metodo(
+        "Modifica config.py e aggiorna la configurazione del database",
+        semaforo="VERDE",
+        ha_cause_multiple=False,
+        stato_epistemico="VERIFICATO",
+        colore_nodo="NERO",
+    ) == "PIANO_REVERSIBILE"
+
+    norm_json = client_ollama._normalizza_json_per_schema(
+        '{"risposta_finale_discorsiva": "Valore letto: 1.5 bar."}',
+        risolutore_artigiano.SoluzioneArtigiano,
+    )
+    assert "certificato" not in norm_json.lower()
+    assert "certificata" not in norm_json.lower()
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.90,
+            "s_dominio": 0.85,
+            "frammenti": [
+                {"id": 1, "titolo": "manuale.pdf", "testo": "Pressione nominale 1.5 bar. Vaso espansione 1.0 bar."}
+            ],
+        },
+    )
+
+    chiamate = {"n": 0}
+
+    def llm_ripropone_scarto(_sys, _usr, schema):
+        chiamate["n"] += 1
+        return schema(
+            principio_guida_unico="Pressione nominale 1.5 bar",
+            elementi_scartati_per_non_fare_mucchio=["[Falsificata sul campo] valvola sicurezza bloccata"],
+            precondizione_wp_richiesta="Impianto freddo",
+            invariante_violato="Conservazione pressione",
+            ipotesi_causale_unica="valvola sicurezza bloccata",
+            azione_correttiva_singola="Sostituire valvola sicurezza bloccata",
+            esperimento_di_verifica_pratica="Controllare manometro a 1.5 bar",
+            risposta_finale_discorsiva="La pressione nominale e' 1.5 bar.",
+        )
+
+    esito_scarto = risolutore_artigiano.risolvi_da_artigiano(
+        "Perche cala la pressione impianto?",
+        dominio="tecnico",
+        ipotesi_gia_escluse=["valvola sicurezza bloccata"],
+        llm_fn=llm_ripropone_scarto,
+    )
+    assert chiamate["n"] == 1
+    assert esito_scarto["riproposizione_scarti_bloccata"] is True
+    assert esito_scarto["modalita_metodo"] == "VERIFICA_MIRATA"
+    assert esito_scarto["stato_epistemico"] == "NON_VERIFICATO"
+
+    def llm_mutativa(_sys, _usr, schema):
+        return schema(
+            principio_guida_unico="Procedura aggiornamento sicuro",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Backup eseguito",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Aggiornamento parametro 1.5 bar",
+            azione_correttiva_singola="Proporre modifica reversibile",
+            esperimento_di_verifica_pratica="Verificare 1.5 bar",
+            risposta_finale_discorsiva="Proposta di modifica reversibile per impostare 1.5 bar.",
+        )
+
+    esito_mut = risolutore_artigiano.risolvi_da_artigiano(
+        "Modifica il file di configurazione per impostare 1.5 bar",
+        dominio="tecnico",
+        llm_fn=llm_mutativa,
+    )
+    assert esito_mut["modalita_metodo"] == "PIANO_REVERSIBILE"
+    assert len(esito_mut["piano_rollback"]) > 10
+
+
+def test_distinzione_epistemica_errore_strumento_vs_dato_assente(monkeypatch):
+    def recupera_ko(q, dominio="generale", top_k=15):
+        raise RuntimeError("Timeout PostgreSQL / rete simulato")
+
+    monkeypatch.setattr(risolutore_artigiano, "recupera_con_semaforo", recupera_ko)
+    esito_err = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la portata nominale?",
+        dominio="tecnico",
+        llm_fn=lambda _s, _u, schema: schema(
+            fatti_accertati_nel_problema=["Richiesta portata"],
+            dato_esatto_mancante="Portata nominale",
+            query_chirurgica_esterna="portata nominale",
+            ispezione_preliminare_sul_campo="Verifica connessione DB",
+        ),
+    )
+    assert esito_err["semaforo"] == "ROJO"
+    assert esito_err["stato_epistemico"] == "ERRORE_STRUMENTO"
+    assert "Timeout PostgreSQL" in esito_err["dettaglio_errore_strumento"]
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.80,
+            "s_dominio": 0.80,
+            "frammenti": [{"id": 1, "testo": "PDF_SCANSIONATO_SENZA_TESTO"}],
+        },
+    )
+    esito_scan = risolutore_artigiano.risolvi_da_artigiano(
+        "Riassumi il contratto scansionato",
+        dominio="generale",
+        llm_fn=lambda _s, _u, schema: schema(
+            fatti_accertati_nel_problema=["PDF scansionato"],
+            dato_esatto_mancante="Testo OCR",
+            query_chirurgica_esterna="testo contratto",
+            ispezione_preliminare_sul_campo="Attivare OCR opt-in",
+        ),
+    )
+    assert esito_scan["stato_epistemico"] == "ERRORE_STRUMENTO"
+    assert "PDF_SCANSIONATO_SENZA_TESTO" in esito_scan["dettaglio_errore_strumento"]
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "ROJO",
+            "s_max": 0.0,
+            "s_dominio": 0.0,
+            "frammenti": [],
+        },
+    )
+    esito_assente = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e l'aliquota speciale non presente?",
+        dominio="generale",
+        llm_fn=lambda _s, _u, schema: schema(
+            fatti_accertati_nel_problema=["Aliquota richiesta"],
+            dato_esatto_mancante="Aliquota speciale",
+            query_chirurgica_esterna="aliquota speciale",
+            ispezione_preliminare_sul_campo="Consultare allegato fiscale",
+        ),
+    )
+    assert esito_assente["semaforo"] == "ROJO"
+    assert esito_assente["stato_epistemico"] == "NON_VERIFICATO"
+    assert esito_assente["dettaglio_errore_strumento"] == ""
+
+
+def test_api_bottega_headless_livello4_auth_e_openai_compatible_base_url(monkeypatch):
+    from pydantic import BaseModel, ValidationError
+    import api_bottega
+
+    assert config.GERARCHIA_LIVELLI_THE["api_bottega"] == 4
+
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("LLM_MODEL", "qwen-looped-local")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    cfg_compat = config.get_llm_endpoint_config(provider="openai_compat")
+    assert cfg_compat["provider"] == "openai_compat"
+    assert cfg_compat["chat_url"] == "http://127.0.0.1:8000/v1/chat/completions"
+    assert cfg_compat["model"] == "qwen-looped-local"
+    assert cfg_compat["api_key"] == ""
+
+    tentativi_401 = {"n": 0}
+
+    class _Resp401:
+        status_code = 401
+
+        def raise_for_status(self):
+            err = requests.exceptions.HTTPError("401 Unauthorized", response=self)
+            raise err
+
+    def finto_post_401(url, json=None, headers=None, timeout=10):
+        tentativi_401["n"] += 1
+        return _Resp401()
+
+    monkeypatch.setattr(client_ollama.requests, "post", finto_post_401)
+
+    class _SchemaTiny(BaseModel):
+        esito: str
+
+    with pytest.raises(RuntimeError):
+        client_ollama.chiama_ollama_json(
+            "Sys",
+            "Usr",
+            _SchemaTiny,
+            max_passi_variante=3,
+            provider="openai_compat",
+            base_url="http://127.0.0.1:8000/v1",
+            model="qwen-looped-local",
+        )
+    assert tentativi_401["n"] == 1
+
+    with pytest.raises(ValidationError):
+        api_bottega.RichiestaIngest(
+            dominio="tecnico",
+            titolo="doc.txt",
+            testo="Contenuto valido",
+            campo_non_ammesso="vietato",
+        )
+
+    monkeypatch.setenv("BOTTEGA_API_KEY", "chiave-api-headless-test-2026")
+    health = api_bottega.esegui_health()
+    assert health["status"] == "ok"
+
+    req_ing = api_bottega.RichiestaIngest(
+        dominio="tecnico",
+        titolo="manuale_pompa.txt",
+        testo="Pressione nominale pompa 2.5 bar e portata 120 l/h.",
+        tenant_id="tenant_api_test",
+        session_id="sess_api_test",
+    )
+    with pytest.raises(PermissionError):
+        api_bottega.esegui_ingest(req_ing, api_key_header="chiave-sbagliata")
+
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(store_pgvector, "_SONDA_POSTGRES_ESEGUITA", True)
+    risolutore_artigiano.svuota_tutte_strutture_sessione("sess_api_test")
+
+    res_ing = api_bottega.esegui_ingest(req_ing, api_key_header="chiave-api-headless-test-2026")
+    assert res_ing["status"] == "ok"
+    assert res_ing["frammenti_inseriti"] == 1
+
+    req_solve = api_bottega.RichiestaSolve(
+        problema="Qual e la pressione nominale della pompa?",
+        dominio="tecnico",
+        tenant_id="tenant_api_test",
+        session_id="sess_api_test",
+    )
+    res_solve = api_bottega.esegui_solve(
+        req_solve,
+        api_key_header="chiave-api-headless-test-2026",
+        llm_fn=lambda _s, _u, schema: schema(
+            principio_guida_unico="Pressione nominale 2.5 bar",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Impianto spento",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Specifica nominale 2.5 bar",
+            azione_correttiva_singola="Verificare 2.5 bar",
+            esperimento_di_verifica_pratica="Lettura manometro",
+            risposta_finale_discorsiva="La pressione nominale della pompa e' 2.5 bar.",
+        ),
+    )
+    assert res_solve["semaforo"] == "VERDE"
+    assert res_solve["colore_nodo_ewd496a"] == "NERO"
+    assert res_solve["modalita_metodo"] == "RISPOSTA_DIRETTA"
+    risolutore_artigiano.svuota_tutte_strutture_sessione("sess_api_test")
 
 
 
