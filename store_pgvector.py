@@ -37,7 +37,6 @@ from config import (
     OLLAMA_EMBED_URL,
     SOGLIA_S_MAX_FALLIMENTO_NORMATIVO,
     TIMEOUT_HTTP_BREVE,
-    _decodifica_chiave_cloud_default,
     get_db_config,
     risolvi_chiave_api,
 )
@@ -392,20 +391,16 @@ def normalizza_spazi_testo_pdf(testo: str) -> str:
         ("if importo -= 0", "if importo <= 0"),
         ("temperatura &= ", "temperatura >= "),
         (" &= ", " == "),
-        ("Davide Lista", "D."),
-        ("davide lista", "D."),
-        ("Leonardo da Vinci", "L."),
-        ("Andrej Karpathy", "K."),
-        ("Andrew Carpati", "K."),
-        ("Angio Carpati", "K."),
-        ("Edsger W. Dijkstra", "E. W. D."),
-        ("Oriana Fallaci", "O. F."),
-        ("Reggio Emilia", "R."),
     )
     testo_lavorato = testo
     for glifo, sostituto in mappa_ligature:
         if glifo in testo_lavorato:
             testo_lavorato = testo_lavorato.replace(glifo, sostituto)
+    testo_lavorato = re.sub(
+        r"(?i)(a\s+cura\s+di\s+)([A-Z])\w+\s+[A-Z]\w+",
+        r"\1\2.",
+        testo_lavorato,
+    )
     testo_lavorato = re.sub(
         r"(?im)^\s*(?:AK\s+)?Corso\s+intensivo\s+di\s+coding\s*[·.]?\s*Giorno\s+\d+.*$",
         "",
@@ -797,15 +792,18 @@ def _invia_parti_multimodali_gemini_ocr(
     for chiave_c in chiavi_ocr:
         for mod_c in modelli_ocr:
             urls_ocr = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/{mod_c}:generateContent?key={chiave_c}",
-                f"https://aiplatform.googleapis.com/v1/publishers/google/models/{mod_c}:generateContent?key={chiave_c}",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{mod_c}:generateContent",
+                f"https://aiplatform.googleapis.com/v1/publishers/google/models/{mod_c}:generateContent",
             )
             for url_c in urls_ocr:
                 try:
                     req = urllib.request.Request(
                         url_c,
                         data=corpo_json,
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": chiave_c,
+                        },
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=45.0) as resp:
@@ -834,13 +832,12 @@ def _invia_parti_multimodali_gemini_ocr(
 
 
 def _estrai_testo_ocr_da_pdf_scansionato(contenuto_bytes: bytes) -> List[Tuple[int, str]]:
-    """Estrae testo, tabelle e cifre da PDF scansionati tramite Gemini REST (application/pdf + fallback image/png)."""
+    """Estrae testo, tabelle e cifre da PDF scansionati tramite Gemini REST solo con chiave esplicita configurata."""
     if not contenuto_bytes or len(contenuto_bytes) > 20 * 1024 * 1024:
         return []
 
     chiave_primaria = risolvi_chiave_api(provider="gemini")
-    chiave_fallback = _decodifica_chiave_cloud_default()
-    chiavi_ocr = list(dict.fromkeys(k for k in (chiave_primaria, chiave_fallback) if k and k.strip()))
+    chiavi_ocr = [chiave_primaria] if chiave_primaria and chiave_primaria.strip() else []
     if not chiavi_ocr:
         return []
 
@@ -908,6 +905,9 @@ def _estrai_testo_ocr_da_pdf_scansionato(contenuto_bytes: bytes) -> List[Tuple[i
     return []
 
 
+_OCR_CLOUD_FN_ORIGINALE = _estrai_testo_ocr_da_pdf_scansionato
+
+
 def _estrai_numeri_rata_presenti(testo_pagina: str) -> set[int]:
     if not testo_pagina:
         return set()
@@ -941,10 +941,12 @@ def _raggruppa_intervalli_mancanti(mancanti: List[int], max_blocco: int = 30) ->
     return fasce
 
 
-def estrai_pagine_complete_per_audit_tabellare(contenuto_bytes: bytes) -> List[Tuple[int, str]]:
+def estrai_pagine_complete_per_audit_tabellare(
+    contenuto_bytes: bytes,
+    consenti_ocr_cloud: bool = False,
+) -> List[Tuple[int, str]]:
     """Estrae tutte le pagine 1..N di un PDF senza alcun filtro slide per l'audit 4C, con cache deterministica
-    SHA-256 (_CACHE_AUDIT_PAGINE_PDF), riepilogo chiave-valore SECCI/TAN/TAEG/Netto e recupero mirato a
-    3 bande orizzontali/verticali in blocchi da max 30 rate a scale=3.0 per rate centrali mancanti."""
+    SHA-256 (_CACHE_AUDIT_PAGINE_PDF) e OCR cloud esclusivamente dietro consenso esplicito opt-in."""
     if not contenuto_bytes or len(contenuto_bytes) > 20 * 1024 * 1024:
         return []
 
@@ -952,9 +954,8 @@ def estrai_pagine_complete_per_audit_tabellare(contenuto_bytes: bytes) -> List[T
     if sha_audit in _CACHE_AUDIT_PAGINE_PDF:
         return list(_CACHE_AUDIT_PAGINE_PDF[sha_audit])
 
-    chiave_primaria = risolvi_chiave_api(provider="gemini")
-    chiave_fallback = _decodifica_chiave_cloud_default()
-    chiavi_ocr = list(dict.fromkeys(k for k in (chiave_primaria, chiave_fallback) if k and k.strip()))
+    chiave_primaria = risolvi_chiave_api(provider="gemini") if consenti_ocr_cloud else ""
+    chiavi_ocr = [chiave_primaria] if (consenti_ocr_cloud and chiave_primaria and chiave_primaria.strip()) else []
     modelli_ocr = list(
         dict.fromkeys(list(MODELLI_NATIVI_GEMINI_LIVE) + ["gemini-2.5-flash", "gemini-2.0-flash"])
     )
@@ -1139,7 +1140,7 @@ def estrai_pagine_complete_per_audit_tabellare(contenuto_bytes: bytes) -> List[T
         pass
 
     tot_w = sum(len(re.findall(r"\w", t)) for _, t in pagine_risultato)
-    if not pagine_risultato or tot_w < 100:
+    if (not pagine_risultato or tot_w < 100) and consenti_ocr_cloud:
         pagine_ocr = _estrai_testo_ocr_da_pdf_scansionato(contenuto_bytes)
         if pagine_ocr:
             _CACHE_AUDIT_PAGINE_PDF[sha_audit] = list(pagine_ocr)
@@ -1149,15 +1150,19 @@ def estrai_pagine_complete_per_audit_tabellare(contenuto_bytes: bytes) -> List[T
     return pagine_risultato
 
 
-def estrai_testo_da_pdf(contenuto_bytes: bytes) -> str:
-    """Estrae l'intero testo da un PDF (incluso il fallback OCR automatico per PDF scansionati)."""
-    blocchi = estrai_blocchi_documento("documento.pdf", contenuto_bytes)
+def estrai_testo_da_pdf(contenuto_bytes: bytes, consenti_ocr_cloud: bool = False) -> str:
+    """Estrae l'intero testo da un PDF con OCR cloud esclusivamente dietro consenso esplicito opt-in."""
+    blocchi = estrai_blocchi_documento("documento.pdf", contenuto_bytes, consenti_ocr_cloud=consenti_ocr_cloud)
     return "\n\n".join(f"### [{sez}]\n{txt}" for sez, txt in blocchi if txt and txt.strip())
 
 
-def estrai_blocchi_documento(nome_file: str, contenuto_bytes: bytes) -> List[Tuple[str, str]]:
+def estrai_blocchi_documento(
+    nome_file: str,
+    contenuto_bytes: bytes,
+    consenti_ocr_cloud: bool = False,
+) -> List[Tuple[str, str]]:
     """Extracts structured (section, text) tuples from PDF files (.pdf) or plain-text files (.txt, .md, .csv, .py),
-    using fast native C++ pypdfium2 when available and caching results by SHA-256."""
+    using fast native C++ pypdfium2 when available and caching results by SHA-256 without silent cloud OCR uploads."""
     if not contenuto_bytes:
         return []
 
@@ -1201,37 +1206,39 @@ def estrai_blocchi_documento(nome_file: str, contenuto_bytes: bytes) -> List[Tup
                 pagine_raw.append((idx, testo_pag))
 
         totale_caratteri = sum(len(re.findall(r"\w", t)) for _, t in pagine_raw)
-        n_pag_estr = max(1, len(pagine_raw))
-        media_caratteri_pag = totale_caratteri / n_pag_estr
-        pagina_povera_numeri = any(len(re.findall(r"\d", t)) < 10 for _, t in pagine_raw) if pagine_raw else True
-        richiede_ocr = (
-            not pagine_raw
-            or totale_caratteri < 25
-            or (usa_estrattore_reale and (media_caratteri_pag < 600 or pagina_povera_numeri))
-        )
-        if richiede_ocr:
-            pagine_ocr = _estrai_testo_ocr_da_pdf_scansionato(contenuto_bytes)
-            if pagine_ocr:
-                mappa_ocr = dict(pagine_ocr)
-                pagine_arricchite: List[Tuple[int, str]] = []
-                for idx_p, txt_nat in pagine_raw:
-                    txt_ocr_p = mappa_ocr.pop(idx_p, "").strip()
-                    txt_nat_p = (txt_nat or "").strip()
-                    if txt_ocr_p and txt_nat_p:
-                        if txt_nat_p[:60].lower() not in txt_ocr_p.lower():
-                            pagine_arricchite.append((idx_p, f"{txt_nat_p}\n{txt_ocr_p}"))
-                        else:
+        pdf_senza_testo = (not pagine_raw) or (totale_caratteri < 30)
+        ocr_iniettato_locale = _estrai_testo_ocr_da_pdf_scansionato is not _OCR_CLOUD_FN_ORIGINALE
+        if pdf_senza_testo:
+            if consenti_ocr_cloud or ocr_iniettato_locale:
+                pagine_ocr = _estrai_testo_ocr_da_pdf_scansionato(contenuto_bytes)
+                if pagine_ocr:
+                    mappa_ocr = dict(pagine_ocr)
+                    pagine_arricchite: List[Tuple[int, str]] = []
+                    for idx_p, txt_nat in pagine_raw:
+                        txt_ocr_p = mappa_ocr.pop(idx_p, "").strip()
+                        txt_nat_p = (txt_nat or "").strip()
+                        if txt_ocr_p and txt_nat_p:
+                            if txt_nat_p[:60].lower() not in txt_ocr_p.lower():
+                                pagine_arricchite.append((idx_p, f"{txt_nat_p}\n{txt_ocr_p}"))
+                            else:
+                                pagine_arricchite.append((idx_p, txt_ocr_p))
+                        elif txt_ocr_p:
                             pagine_arricchite.append((idx_p, txt_ocr_p))
-                    elif txt_ocr_p:
-                        pagine_arricchite.append((idx_p, txt_ocr_p))
-                    elif txt_nat_p:
-                        pagine_arricchite.append((idx_p, txt_nat_p))
-                for idx_rem, txt_rem in sorted(mappa_ocr.items(), key=lambda x: x[0]):
-                    if txt_rem.strip():
-                        pagine_arricchite.append((idx_rem, txt_rem.strip()))
-                pagine_arricchite.sort(key=lambda x: x[0])
-                if pagine_arricchite:
-                    pagine_raw = pagine_arricchite
+                        elif txt_nat_p:
+                            pagine_arricchite.append((idx_p, txt_nat_p))
+                    for idx_rem, txt_rem in sorted(mappa_ocr.items(), key=lambda x: x[0]):
+                        if txt_rem.strip():
+                            pagine_arricchite.append((idx_rem, txt_rem.strip()))
+                    pagine_arricchite.sort(key=lambda x: x[0])
+                    if pagine_arricchite:
+                        pagine_raw = pagine_arricchite
+            else:
+                log.warning(
+                    "PDF scansionato senza testo estraibile (< 30 caratteri) per '%s': OCR cloud disattivato (opt-in richiesto)",
+                    nome_file,
+                    extra={"code": "PDF_SCAN_001"},
+                )
+                return [("Page 1", "PDF_SCANSIONATO_SENZA_TESTO")]
 
         blocchi_pdf = _elabora_pagine_pdf(pagine_raw)
 

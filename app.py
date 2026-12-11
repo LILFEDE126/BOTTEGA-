@@ -419,7 +419,11 @@ def _elabora_file_caricati(
                 logging_bottega.log_exception(
                     "Errore indicizzazione documento caricato", "APP_DOC_001", err
                 )
-                st.error(f"Could not read document '{singolo_file.name}': {err}")
+                st.error(
+                    logging_bottega.redigi_segreti_testo(
+                        f"Could not read document '{singolo_file.name}': {err}"
+                    )
+                )
 
     return nuovi_elaborati_ora
 
@@ -522,7 +526,11 @@ def _salva_testo_incollato_in_archivio(
         logging_bottega.log_exception(
             "Errore salvataggio testo incollato in archivio", "APP_DOC_002", err
         )
-        st.error(f"Could not index pasted document '{titolo_pulito}': {err}")
+        st.error(
+            logging_bottega.redigi_segreti_testo(
+                f"Could not index pasted document '{titolo_pulito}': {err}"
+            )
+        )
         return False
 
 
@@ -554,7 +562,7 @@ with st.sidebar:
         "Select AI Provider:",
         PROVIDERS_DISPONIBILI,
         index=idx_provider_default,
-        help="Gemini (Google AI Studio) is pre-configured out-of-the-box. Other providers can use a custom key or auto-route through Gemini Cloud.",
+        help="Select local Ollama or a Cloud API provider using your own configured API key (zero silent fallback across providers).",
     )
     fn_risolvi_chiave = getattr(config, "risolvi_chiave_api", None)
     chiave_dedicata = (
@@ -566,26 +574,26 @@ with st.sidebar:
     model_ui = ""
     if provider_ui != "ollama":
         if chiave_dedicata:
-            st.success(f"Automatic {provider_ui.upper()} API Key active (Ready to use).")
+            st.success(f"Configured {provider_ui.upper()} API Key active (from env/secrets).")
             with st.expander("Optional: Override API Key or Model"):
                 api_key_ui = st.text_input(
                     f"Custom API Key ({provider_ui.upper()}):",
                     type="password",
-                    help="Leave blank to use the active key.",
+                    help="Leave blank to use the configured environment/secret key.",
                 )
                 model_ui = st.text_input(
                     "Model (optional, press Enter for default):",
-                    placeholder="e.g. gemini-3.5-flash-lite or openrouter/free",
+                    placeholder="e.g. gemini-2.5-flash or openrouter/free",
                 )
         else:
-            st.info(
-                f"No dedicated {provider_ui.upper()} key set — automatically routing via built-in Gemini Cloud "
-                f"(or enter your {provider_ui.upper()} API key below)."
+            st.warning(
+                f"No dedicated {provider_ui.upper()} API key configured. "
+                f"Enter your {provider_ui.upper()} key below or switch to local Ollama."
             )
             api_key_ui = st.text_input(
-                f"Optional {provider_ui.upper()} API Key:",
+                f"{provider_ui.upper()} API Key:",
                 type="password",
-                help=f"Enter your {provider_ui.upper()} key, or leave blank to use the built-in Gemini Cloud engine.",
+                help=f"Enter your dedicated {provider_ui.upper()} API key (stored only in this browser session).",
             )
             model_ui = st.text_input(
                 "Model (optional, press Enter for default):",
@@ -593,7 +601,7 @@ with st.sidebar:
             )
     else:
         st.info(
-            "Local Ollama mode (127.0.0.1:11434) — automatically falls back to built-in Gemini Cloud when running on Streamlit Cloud."
+            "Local Ollama mode (127.0.0.1:11434) — 100% local execution, zero silent fallback to external cloud providers."
         )
 
     st.divider()
@@ -810,7 +818,11 @@ with tab_artigiano:
                 risolutore_artigiano.salva_voce_wiki_su_disco(voce_wiki)
             except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
                 logging_bottega.log_exception("Errore in risolvi_da_artigiano UI", "APP_ART_001", err)
-                st.error(f"Error during diagnostic execution ({provider_ui}): {err}")
+                st.error(
+                    logging_bottega.redigi_segreti_testo(
+                        f"Error during diagnostic execution ({provider_ui}): {err}"
+                    )
+                )
 
     esito = st.session_state.get("ultimo_esito_artigiano")
     if esito:
@@ -1076,9 +1088,11 @@ with tab_ponte_web:
                 st.toast(f"Saved {n_salvati_web} certified fragment(s) to volatile session memory!")
         else:
             st.error(
-                f"GREY Node Blocked by Strato D Write Barrier! Ungrounded/invented numbers detected: "
-                f"{audit_corrente['orfane']} | Percentages preserved: {audit_corrente['pct_ok']}. "
-                "This response is rejected and CANNOT be saved into session memory."
+                logging_bottega.redigi_segreti_testo(
+                    f"GREY Node Blocked by Strato D Write Barrier! Ungrounded/invented numbers detected: "
+                    f"{audit_corrente['orfane']} | Percentages preserved: {audit_corrente['pct_ok']}. "
+                    "This response is rejected and CANNOT be saved into session memory."
+                )
             )
 
 with tab_codice:
@@ -1105,7 +1119,7 @@ with tab_codice:
                     st.graphviz_chart(dati_ast["dot_graph"])
                     st.json(dati_ast["funzioni"])
                 except SyntaxError as err:
-                    st.error(f"Syntax error at line {err.lineno}: {err.msg}")
+                    st.error(logging_bottega.redigi_segreti_testo(f"Syntax error at line {err.lineno}: {err.msg}"))
 
     with col2:
         if st.button("4B. Run Full 3-Layer Cascade (AST + RRF RAG + Strato L / A / D)", type="primary"):
@@ -1115,7 +1129,7 @@ with tab_codice:
                 try:
                     anatomia_ast.analizza_codice_ast(codice_incollato)
                 except SyntaxError as err:
-                    st.error(f"Syntax error at line {err.lineno}: {err.msg}")
+                    st.error(logging_bottega.redigi_segreti_testo(f"Syntax error at line {err.lineno}: {err.msg}"))
                     st.stop()
 
                 with tempfile.TemporaryDirectory() as tmpdir:
@@ -1133,7 +1147,11 @@ with tab_codice:
                         )
                     except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
                         logging_bottega.log_exception("Errore in esegui_cascata UI", "APP_CAS_001", err)
-                        st.error(f"Error during cascade execution ({provider_ui}): {err}")
+                        st.error(
+                            logging_bottega.redigi_segreti_testo(
+                                f"Error during cascade execution ({provider_ui}): {err}"
+                            )
+                        )
 
     st.markdown("---")
     st.markdown("### 🧮 4C. Python-First Scanned PDF & Amortization Table Auditor (Strato L · A · D)")
@@ -1189,7 +1207,11 @@ with tab_codice:
                 st.session_state["ultimo_esito_audit_4c"] = esito_4c
             except (RuntimeError, ValueError, OSError, KeyError, TypeError) as err_4c:
                 logging_bottega.log_exception("Errore in 4C Python-First Math Audit", "APP_CAS_4C", err_4c)
-                st.error(f"Error during Python-First Math Audit: {err_4c}")
+                st.error(
+                    logging_bottega.redigi_segreti_testo(
+                        f"Error during Python-First Math Audit: {err_4c}"
+                    )
+                )
 
     esito_4c_salvato = st.session_state.get("ultimo_esito_audit_4c")
     if isinstance(esito_4c_salvato, dict):

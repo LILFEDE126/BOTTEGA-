@@ -243,7 +243,7 @@ def test_valuta_semaforo_guarded_commands_ewd472():
     ) == ("AMBAR", 0.50)
 
 
-def test_verifica_grounding_numerico_quattro_categorie_jiso():
+def test_verifica_grounding_numerico_quattro_categorie_doganali():
     contesto = (
         "Codice TARIC 7604210000: dazio ordinario 7.50%, antidumping 32,10 % dal 2021, "
         "export pari a 20.528.272,00 EUR nel 2026."
@@ -1120,24 +1120,23 @@ def test_guardia_anti_trappola_polisemica_blocca_falso_verde_su_ragioneria(monke
     store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
 
 
-def test_isolamento_chiavi_provider_e_routing_trasparente_su_gemini(monkeypatch):
+def test_isolamento_chiavi_provider_e_divieto_routing_silenzioso_su_gemini(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("LLM_API_KEY", "AQ.ChiaveSoloPerGoogleGemini")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-only-token")
 
+    assert not hasattr(config, "_decodifica_chiave_cloud_default")
     assert config.ha_chiave_dedicata_provider("gemini") is True
-    assert len(config._decodifica_chiave_cloud_default()) > 0
-    assert config._decodifica_chiave_cloud_default().startswith("AQ.")
     assert config.ha_chiave_dedicata_provider("deepseek") is False
     assert config.ha_chiave_dedicata_provider("openai") is False
     assert config.ha_chiave_dedicata_provider("groq") is False
     assert config.ha_chiave_dedicata_provider("ollama") is False
 
-    cfg_ds_senza_chiave = config.get_llm_endpoint_config(provider="deepseek", api_key=None)
-    assert cfg_ds_senza_chiave["provider"] == "gemini"
-    assert "generativelanguage.googleapis.com" in cfg_ds_senza_chiave["chat_url"]
+    with pytest.raises(RuntimeError):
+        config.get_llm_endpoint_config(provider="deepseek", api_key=None)
 
     cfg_ds_con_chiave = config.get_llm_endpoint_config(provider="deepseek", api_key="sk-deepseek-reale")
     assert cfg_ds_con_chiave["provider"] == "deepseek"
@@ -1935,9 +1934,8 @@ def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresq
     assert "sudo apt install" not in risp
     assert "createdb" not in risp
 
-    chiave_def = config._decodifica_chiave_cloud_default()
-    assert chiave_def.startswith("AQ.Ab8RN6IYTB8HUrs996KYjxE") and chiave_def.endswith("CftRnvhF3-Eg") and len(chiave_def) == 53
-    assert config.risolvi_chiave_api(api_key="AQ.Ab8RN6KkqudHR_revocata", provider="gemini") == chiave_def
+    assert not hasattr(config, "_decodifica_chiave_cloud_default")
+    assert isinstance(config.risolvi_chiave_api(api_key="", provider="gemini"), str)
     assert risolutore_artigiano._e_riga_codice_python("raise dentro la funzione, try fuori") is False
     assert risolutore_artigiano._e_riga_codice_python("return non viene mai eseguito") is False
     assert risolutore_artigiano._e_riga_codice_python("verde = indizio") is False
@@ -2453,6 +2451,138 @@ def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresq
     assert "Certificazione Matematica Completata" in str(esito_4c_verde_v34["valutazione_llm_markdown"])
 
     store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
+
+
+def test_zero_segreti_base64_url_key_e_clean_room_nei_sorgenti():
+    import logging as std_logging
+    import pathlib
+    import re
+    import logging_bottega
+
+    radice = pathlib.Path(config.__file__).resolve().parent
+    pattern_vietati = [
+        "_PARTI_CHIAVE_" + "CLOUD_DEFAULT",
+        "QVEuQW" + "I4Uk42",
+        "QUl6Y" + "VN5",
+        "AQ." + "Ab8RN6",
+        "?key" + "=",
+        "JISO_LOG" + "_FORMAT",
+        "Riccardo " + "Di Ganci",
+        "David" + "e " + "Lista",
+    ]
+    regex_segreti_reali = [
+        re.compile("AQ" + r"\.[A-Za-z0-9_\-.]{10,}"),
+        re.compile("AIza" + r"Sy[A-Za-z0-9_\-]{10,}"),
+        re.compile("gsk" + r"_[A-Za-z0-9_\-]{10,}"),
+    ]
+    for nome_modulo in config.GERARCHIA_LIVELLI_THE:
+        percorso = radice / f"{nome_modulo}.py"
+        contenuto = percorso.read_text(encoding="utf-8")
+        for pat in pattern_vietati:
+            assert pat not in contenuto, f"Pattern vietato {pat!r} trovato in {nome_modulo}.py"
+        for rx in regex_segreti_reali:
+            assert rx.search(contenuto) is None, f"Chiave segreta trovata in {nome_modulo}.py"
+
+    campione_segreti = (
+        "url=https://example.test/v1?key=SegretoURL123 "
+        "auth=Bearer tok_segreto_abc "
+        "g=" + "AQ." + "Ab8RN6TokenFinto123 "
+        "a=" + "AIza" + "SyFakeKey000111222 "
+        "q=" + "gsk" + "_FakeGroqKey999 "
+        "o=" + "sk-" + "FakeOpenAIKey888"
+    )
+    redatto = logging_bottega.redigi_segreti_testo(campione_segreti)
+    assert "SegretoURL123" not in redatto
+    assert "tok_segreto_abc" not in redatto
+    assert "Ab8RN6TokenFinto123" not in redatto
+    assert "SyFakeKey000111222" not in redatto
+    assert "FakeGroqKey999" not in redatto
+    assert "FakeOpenAIKey888" not in redatto
+    assert redatto.count("[REDACTED]") >= 6
+
+    rec = std_logging.LogRecord(
+        name="bottega.test",
+        level=std_logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="Errore chiamando %s",
+        args=(campione_segreti,),
+        exc_info=None,
+    )
+    out_json = logging_bottega.FormatterJSON().format(rec)
+    out_text = logging_bottega.FormatterText().format(rec)
+    assert "SegretoURL123" not in out_json and "[REDACTED]" in out_json
+    assert "SegretoURL123" not in out_text and "[REDACTED]" in out_text
+
+
+def test_nessuna_esfiltrazione_cloud_su_ollama_timeout_o_pdf_povero_numeri(monkeypatch):
+    url_chiamati = []
+
+    def finto_post_timeout(url, json=None, headers=None, timeout=10):
+        url_chiamati.append(url)
+        raise requests.exceptions.Timeout("Ollama locale timeout simulato")
+
+    monkeypatch.setattr(client_ollama.requests, "post", finto_post_timeout)
+
+    from pydantic import BaseModel
+
+    class _SchemaMinimo(BaseModel):
+        esito: str
+
+    with pytest.raises(RuntimeError) as exc_info:
+        client_ollama.chiama_ollama_json(
+            "Sistema di test",
+            "Prompt di test",
+            _SchemaMinimo,
+            max_passi_variante=1,
+            provider="ollama",
+            model="qwen2.5:7b",
+        )
+    assert "googleapis.com" not in " ".join(url_chiamati)
+    assert "timeout" in str(exc_info.value).lower() or "raggiungibile" in str(exc_info.value).lower() or "ollama" in str(exc_info.value).lower()
+
+    url_ocr_chiamati = []
+
+    def finto_post_ocr(url, json=None, headers=None, timeout=10):
+        url_ocr_chiamati.append(url)
+        raise AssertionError("OCR cloud non deve essere chiamato con consenti_ocr_cloud=False")
+
+    monkeypatch.setattr(store_pgvector.requests, "post", finto_post_ocr)
+
+    class _FintaPaginaVuota:
+        def extract_text(self):
+            return "   "
+
+    class _FintoPdfVuoto:
+        pages = [_FintaPaginaVuota()]
+
+    monkeypatch.setattr(store_pgvector, "PdfReader", lambda _bio: _FintoPdfVuoto())
+    blocchi_scan = store_pgvector.estrai_blocchi_documento(
+        "scansione.pdf",
+        b"%PDF-1.4 finto scansionato",
+        consenti_ocr_cloud=False,
+    )
+    assert len(url_ocr_chiamati) == 0
+    assert any("PDF_SCANSIONATO_SENZA_TESTO" in testo for _, testo in blocchi_scan)
+
+    class _FintaPaginaTestoSenzaCifre:
+        def extract_text(self):
+            return (
+                "Verbale di assemblea ordinaria societa Alfa senza numeri tabellari "
+                "ma con testo leggibile superiore a trenta caratteri per verifica locale."
+            )
+
+    class _FintoPdfTesto:
+        pages = [_FintaPaginaTestoSenzaCifre()]
+
+    monkeypatch.setattr(store_pgvector, "PdfReader", lambda _bio: _FintoPdfTesto())
+    blocchi_testo = store_pgvector.estrai_blocchi_documento(
+        "verbale.pdf",
+        b"%PDF-1.4 finto testuale",
+        consenti_ocr_cloud=False,
+    )
+    assert len(url_ocr_chiamati) == 0
+    assert any("Verbale di assemblea" in testo for _, testo in blocchi_testo)
 
 
 

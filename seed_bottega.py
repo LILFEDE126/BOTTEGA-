@@ -626,7 +626,7 @@ def _cerca_tramite_gemini_grounding(query: str, chiave_attiva: str) -> Optional[
         try:
             url_gemini = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{mod_g}:generateContent?key={chiave_attiva}"
+                f"{mod_g}:generateContent"
             )
             payload_g = {
                 "contents": [
@@ -640,7 +640,12 @@ def _cerca_tramite_gemini_grounding(query: str, chiave_attiva: str) -> Optional[
                 ],
                 "tools": [{"google_search": {}}],
             }
-            risposta_http = requests.post(url_gemini, json=payload_g, timeout=TIMEOUT_HTTP_MEDIO)
+            risposta_http = requests.post(
+                url_gemini,
+                headers={"Content-Type": "application/json", "x-goog-api-key": chiave_attiva},
+                json=payload_g,
+                timeout=TIMEOUT_HTTP_MEDIO,
+            )
             risposta_http.raise_for_status()
             parti = risposta_http.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
             testo_web = " ".join(parte.get("text", "") for parte in parti).strip()
