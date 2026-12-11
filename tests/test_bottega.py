@@ -3331,6 +3331,118 @@ def test_benchmark_e2e_comparativo_dry_run_offline_e_fixture_sintetiche():
     assert "LLM_NUDO" in tabella_md and "LLM_CON_BOTTEGA" in tabella_md
 
 
+def test_sicurezza_zip_slip_e_zip_bomb_bloccati():
+    import io
+    import pathlib
+    import tempfile
+    import zipfile
+
+    def crea_zip(voci):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in voci:
+                if len(item) == 2:
+                    zf.writestr(item[0], item[1])
+                else:
+                    zi = zipfile.ZipInfo(item[0])
+                    zi.external_attr = item[2]
+                    zf.writestr(zi, item[1])
+        return buf.getvalue()
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        base_tmp = pathlib.Path(tmp_dir)
+        zip_traversal = crea_zip([("../fuga.md", "malevolo")])
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_traversal, base_tmp / "vault_1")
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_traversal, None)
+
+        zip_drive = crea_zip([("C:/Windows/evil.md", "malevolo")])
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_drive, base_tmp / "vault_2")
+
+        zip_assoluto = crea_zip([("/etc/passwd.md", "malevolo")])
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_assoluto, base_tmp / "vault_3")
+
+        zip_symlink = crea_zip([("sources/link.md", "/etc/passwd", 0o120777 << 16)])
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_symlink, base_tmp / "vault_4")
+
+        zip_troppi_file = crea_zip([(f"sources/doc_{i}.md", "ok") for i in range(501)])
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_troppi_file, base_tmp / "vault_5")
+
+        zip_file_enorme = crea_zip([("sources/big.md", b"A" * (10 * 1024 * 1024 + 1))])
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_file_enorme, base_tmp / "vault_6")
+
+        zip_totale_enorme = crea_zip([
+            (f"sources/part_{i}.md", b"B" * (9 * 1024 * 1024)) for i in range(6)
+        ])
+        with pytest.raises(ValueError):
+            risolutore_artigiano.importa_vault_wiki_zip(zip_totale_enorme, base_tmp / "vault_7")
+
+
+def test_api_bottega_fail_closed_su_chiave_vuota_e_payload_oversize(monkeypatch):
+    import api_bottega
+    from pydantic import ValidationError
+
+    monkeypatch.delenv("BOTTEGA_API_KEY", raising=False)
+    monkeypatch.setattr(config, "BOTTEGA_API_KEY", "")
+
+    req_ing = api_bottega.RichiestaIngest(titolo="Doc", testo="Valore 10 EUR")
+    req_solve = api_bottega.RichiestaSolve(problema="Quanto vale?")
+
+    for chiave_vuota in (None, "", "   "):
+        with pytest.raises(PermissionError):
+            api_bottega.esegui_ingest(req_ing, api_key_header=chiave_vuota)
+        with pytest.raises(PermissionError):
+            api_bottega.esegui_solve(req_solve, api_key_header=chiave_vuota)
+
+    monkeypatch.setenv("BOTTEGA_API_KEY", "   ")
+    with pytest.raises(PermissionError):
+        api_bottega.esegui_ingest(req_ing, api_key_header="   ")
+
+    with pytest.raises(ValidationError):
+        api_bottega.RichiestaIngest(
+            titolo="Doc",
+            testo="X" * (api_bottega.MAX_LUNGHEZZA_TESTO_INGEST_API + 1),
+        )
+    with pytest.raises(ValidationError):
+        api_bottega.RichiestaSolve(
+            problema="Q" * (api_bottega.MAX_LUNGHEZZA_PROBLEMA_API + 1),
+        )
+
+    monkeypatch.setenv("BOTTEGA_API_KEY", "chiave-valida-v37")
+
+    def boom_con_segreto(**_kw):
+        raise RuntimeError("Errore upstream Bearer tok_segreto_999 con AIzaSyFakeSecretKey1234567890")
+
+    monkeypatch.setattr(risolutore_artigiano, "risolvi_da_artigiano", boom_con_segreto)
+    with pytest.raises(RuntimeError) as exc_info:
+        api_bottega.esegui_solve(req_solve, api_key_header="chiave-valida-v37")
+    msg = str(exc_info.value)
+    assert "tok_segreto_999" not in msg
+    assert "AIzaSyFakeSecretKey1234567890" not in msg
+    assert "[REDACTED]" in msg
+
+
+def test_whitelist_fonti_primarie_resiste_a_url_spoofing():
+    assert seed_bottega.classifica_tier_fonte_esterna("https://evil.com/eur-lex.europa.eu") == "WEB_GENERICO"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://eur-lex.europa.eu.evil.com/eli/reg") == "WEB_GENERICO"
+    assert seed_bottega.classifica_tier_fonte_esterna("javascript://eur-lex.europa.eu/%0aalert(1)") == "WEB_GENERICO"
+    assert seed_bottega.classifica_tier_fonte_esterna("file://eur-lex.europa.eu/etc/passwd") == "WEB_GENERICO"
+    assert seed_bottega.classifica_tier_fonte_esterna("ftp://eur-lex.europa.eu/reg") == "WEB_GENERICO"
+    assert (
+        seed_bottega.classifica_tier_fonte_esterna("https://evil.com/fake", origine="eur-lex ufficiale")
+        == "WEB_GENERICO"
+    )
+    assert seed_bottega.classifica_tier_fonte_esterna("https://eur-lex.europa.eu/eli/reg/2024/1689") == "FONTE_PRIMARIA"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://sub.normattiva.it/doc") == "FONTE_PRIMARIA"
+
+
+
 
 
 

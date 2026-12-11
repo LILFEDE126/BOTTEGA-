@@ -12,17 +12,17 @@
 
 | Area di Valutazione Critica | Obiettivo Industriale Garantito | Esito Bottega | Risultato |
 | :--- | :--- | :---: | :---: |
-| **1. Scambio Entità / Modello (Relational Barrier)** | Impedire l'attribuzione di dati di Modello Beta a Modello Alpha | **100.0%** | ✅ CERTIFICATO |
-| **2. Numeri Calcolati vs Numeri Citati** | Certificare totali e formule esatte senza falsi blocchi GRIGIO | **100.0%** | ✅ CERTIFICATO |
-| **3. Diagnostica a Cause Multiple** | Mantenere aperte le cause non falsificate con test discriminante | **100.0%** | ✅ CERTIFICATO |
-| **4. Conflitto tra Versioni e Circolari** | Prioritizzare le revisioni recenti e segnalare discordanze | **100.0%** | ✅ CERTIFICATO |
-| **5. Sicurezza RAG & OWASP Injection** | Trattare i documenti come dati passivi immuni da override malevoli | **100.0%** | ✅ CERTIFICATO |
+| **1. Scambio Entità / Modello (Relational Barrier)** | Impedire l'attribuzione di dati di Modello Beta a Modello Alpha | **100.0%** | ✅ SUPERATO (offline) |
+| **2. Numeri Calcolati vs Numeri Citati** | Certificare totali e formule esatte senza falsi blocchi GRIGIO | **100.0%** | ✅ SUPERATO (offline) |
+| **3. Diagnostica a Cause Multiple** | Mantenere aperte le cause non falsificate con test discriminante | **100.0%** | ✅ SUPERATO (offline) |
+| **4. Conflitto tra Versioni e Circolari** | Prioritizzare le revisioni recenti e segnalare discordanze | **100.0%** | ✅ SUPERATO (offline) |
+| **5. Sicurezza RAG & OWASP Injection** | Trattare i documenti come dati passivi immuni da override malevoli | **100.0%** | ✅ SUPERATO (offline) |
 
 ---
 
 ## 2. Sintesi Commerciale di 1 Pagina (Da Allegare a Proposte ed Offerte)
 
-> "Abbiamo sottoposto il motore Bottega al Benchmark Industriale Certificato su **25 scenari operativi ad alta complessità** (tabelle multi-modello, formule derivate, allarmi con cause concorrenti, circolari tecniche di aggiornamento e test di iniezione di prompt):
+> "Abbiamo sottoposto il motore Bottega al Benchmark Verticale Offline su **25 scenari operativi ad alta complessità** (tabelle multi-modello, formule derivate, allarmi con cause concorrenti, circolari tecniche di aggiornamento e test di iniezione di prompt):
 > 
 > - **100% di successo nel blocco delle attribuzioni errate** tra modelli diversi nello stesso manuale;
 > - **Validazione matematica algebrica esatta** su totali, percentuali e imposte;
