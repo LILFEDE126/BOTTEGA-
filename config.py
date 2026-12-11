@@ -60,6 +60,9 @@ LLM_PROVIDER = (
     or _leggi_secret_streamlit("LLM_PROVIDER")
     or "gemini"
 ).strip().lower()
+LLM_BASE_URL = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/")
+LLM_MODEL = (os.getenv("LLM_MODEL") or "").strip()
+BOTTEGA_API_KEY = (os.getenv("BOTTEGA_API_KEY") or "").strip()
 LLM_API_KEY = (
     _normalizza_chiave_api(os.getenv("LLM_API_KEY"))
     or _normalizza_chiave_api(os.getenv("GEMINI_API_KEY"))
@@ -160,9 +163,10 @@ def get_llm_endpoint_config(
     provider: Optional[str] = None,
     api_key: Optional[str] = None,
     model: Optional[str] = None,
+    base_url: Optional[str] = None,
 ) -> dict:
-    """Returns endpoint URL, model name and API key for local Ollama or Cloud API providers.
-    Never silently reroutes an unconfigured provider to a different third-party cloud provider."""
+    """Returns endpoint URL, model name and API key for local Ollama, OpenAI-compatible servers
+    (vLLM, llama-server, Ollama /v1) or Cloud API providers. Never silently reroutes providers."""
     prov = (provider or LLM_PROVIDER or "gemini").strip().lower()
     if prov == "ollama":
         return {
@@ -170,6 +174,27 @@ def get_llm_endpoint_config(
             "chat_url": OLLAMA_CHAT_URL,
             "model": model or OLLAMA_LLM_MODEL,
             "api_key": "",
+        }
+    if prov in ("openai_compat", "openai-compat", "custom"):
+        base_eff = (base_url or os.getenv("LLM_BASE_URL") or LLM_BASE_URL or "").strip().rstrip("/")
+        if not base_eff:
+            raise RuntimeError(
+                "LLM_BASE_URL obbligatorio per il provider 'openai_compat' (es. http://127.0.0.1:8000/v1)."
+            )
+        chat_url_eff = (
+            base_eff if base_eff.endswith("/chat/completions") else f"{base_eff}/chat/completions"
+        )
+        chiave_eff = (
+            api_key.strip()
+            if (api_key is not None and api_key.strip())
+            else (os.getenv("LLM_API_KEY") or "").strip()
+        )
+        modello_eff = (model or os.getenv("LLM_MODEL") or LLM_MODEL or OLLAMA_LLM_MODEL).strip()
+        return {
+            "provider": "openai_compat",
+            "chat_url": chat_url_eff,
+            "model": modello_eff,
+            "api_key": chiave_eff,
         }
     if prov not in PROVIDER_CLOUD_CONFIG:
         raise ValueError(f"Provider LLM non supportato: '{prov}'.")
@@ -253,6 +278,7 @@ GERARCHIA_LIVELLI_THE = MappingProxyType({
     "cascata_strutturata": 3,
     "risolutore_artigiano": 3,
     "app": 4,
+    "api_bottega": 4,
 })
 
 

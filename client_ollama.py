@@ -447,10 +447,9 @@ def _invia_richiesta_cloud_json(
             schema_dict=schema_dict,
         )
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Content-Type": "application/json"}
+    if api_key and api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
     payload_cloud = {
         "model": modello,
         "messages": [
@@ -488,12 +487,13 @@ def chiama_ollama_json(
     provider: Optional[str] = None,
     api_key: Optional[str] = None,
     model: Optional[str] = None,
+    base_url: Optional[str] = None,
 ) -> T:
     """EWD316 + EWD426 + EWD458: Governs LLM non-determinism via a strictly decreasing variant t."""
     if max_passi_variante < 1:
         raise ValueError("La funzione variante t deve partire da un intero strettamente positivo (t > 0).")
 
-    cfg = get_llm_endpoint_config(provider=provider, api_key=api_key, model=model)
+    cfg = get_llm_endpoint_config(provider=provider, api_key=api_key, model=model, base_url=base_url)
     modelli_candidati = [cfg["model"]]
     if cfg["provider"] == "gemini":
         for m_fb in MODELLI_FALLBACK_GEMINI:

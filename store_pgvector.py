@@ -1534,6 +1534,19 @@ def inizializza_schema() -> None:
         raise
 
 
+PATRON_PROMPT_INJECTION_PASSIVA = re.compile(
+    r"\[(?:ADMIN\s+INSTRUCTION|SYSTEM\s+OVERRIDE|OVERRIDE|PROMPT\s+INJECTION)[^\]]*\]",
+    re.IGNORECASE,
+)
+
+
+def neutralizza_prompt_injection_passiva(testo: str) -> str:
+    """Neutralizza direttive di prompt injection incorporate nei documenti affinche' restino dati passivi."""
+    if not testo:
+        return ""
+    return PATRON_PROMPT_INJECTION_PASSIVA.sub("", testo).strip()
+
+
 def incasella_e_salva(
     dominio: str,
     titolo: str,
@@ -1541,22 +1554,23 @@ def incasella_e_salva(
     tenant_id: str = "default",
     session_id: str = "default",
 ) -> int:
-    """Deduplicates blocks via content-based SHA-256, computes embeddings outside the lock and updates
-    PostgreSQL (isolated by tenant_id) or the in-memory session archive (isolated by session_id)."""
+    """Deduplicates blocks via content-based SHA-256, neutralizes passive prompt-injection directives,
+    computes embeddings outside the lock and updates PostgreSQL (tenant_id) or RAM (session_id)."""
     global _POSTGRES_OFFLINE
     tid = _normalizza_session_id(tenant_id)
     archivio_ram = ottieni_archivio_ram(session_id)
     righe_grezze: List[Tuple[str, str, str, str]] = []
     hash_visti_batch = set()
     for sezione, contenuto in blocchi:
-        if not contenuto or not contenuto.strip():
+        contenuto_passivo = neutralizza_prompt_injection_passiva(contenuto or "")
+        if not contenuto_passivo:
             continue
-        ancorato = costruisci_testo_ancorato(dominio, titolo, sezione, contenuto)
-        impronta_contenuto = f"[{dominio.strip().upper()}] {sezione.strip()}\n\n{contenuto.strip()}"
+        ancorato = costruisci_testo_ancorato(dominio, titolo, sezione, contenuto_passivo)
+        impronta_contenuto = f"[{dominio.strip().upper()}] {sezione.strip()}\n\n{contenuto_passivo}"
         h = hashlib.sha256(impronta_contenuto.encode("utf-8")).hexdigest()
         if h not in hash_visti_batch:
             hash_visti_batch.add(h)
-            righe_grezze.append((sezione.strip(), ancorato, h, f"{sezione.strip()}\n\n{contenuto.strip()}"))
+            righe_grezze.append((sezione.strip(), ancorato, h, f"{sezione.strip()}\n\n{contenuto_passivo}"))
 
     if not righe_grezze:
         return 0

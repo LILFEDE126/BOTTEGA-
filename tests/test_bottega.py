@@ -3053,6 +3053,107 @@ def test_distinzione_epistemica_errore_strumento_vs_dato_assente(monkeypatch):
     assert esito_assente["dettaglio_errore_strumento"] == ""
 
 
+def test_api_bottega_headless_livello4_auth_e_openai_compatible_base_url(monkeypatch):
+    from pydantic import BaseModel, ValidationError
+    import api_bottega
+
+    assert config.GERARCHIA_LIVELLI_THE["api_bottega"] == 4
+
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("LLM_MODEL", "qwen-looped-local")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    cfg_compat = config.get_llm_endpoint_config(provider="openai_compat")
+    assert cfg_compat["provider"] == "openai_compat"
+    assert cfg_compat["chat_url"] == "http://127.0.0.1:8000/v1/chat/completions"
+    assert cfg_compat["model"] == "qwen-looped-local"
+    assert cfg_compat["api_key"] == ""
+
+    tentativi_401 = {"n": 0}
+
+    class _Resp401:
+        status_code = 401
+
+        def raise_for_status(self):
+            err = requests.exceptions.HTTPError("401 Unauthorized", response=self)
+            raise err
+
+    def finto_post_401(url, json=None, headers=None, timeout=10):
+        tentativi_401["n"] += 1
+        return _Resp401()
+
+    monkeypatch.setattr(client_ollama.requests, "post", finto_post_401)
+
+    class _SchemaTiny(BaseModel):
+        esito: str
+
+    with pytest.raises(RuntimeError):
+        client_ollama.chiama_ollama_json(
+            "Sys",
+            "Usr",
+            _SchemaTiny,
+            max_passi_variante=3,
+            provider="openai_compat",
+            base_url="http://127.0.0.1:8000/v1",
+            model="qwen-looped-local",
+        )
+    assert tentativi_401["n"] == 1
+
+    with pytest.raises(ValidationError):
+        api_bottega.RichiestaIngest(
+            dominio="tecnico",
+            titolo="doc.txt",
+            testo="Contenuto valido",
+            campo_non_ammesso="vietato",
+        )
+
+    monkeypatch.setenv("BOTTEGA_API_KEY", "chiave-api-headless-test-2026")
+    health = api_bottega.esegui_health()
+    assert health["status"] == "ok"
+
+    req_ing = api_bottega.RichiestaIngest(
+        dominio="tecnico",
+        titolo="manuale_pompa.txt",
+        testo="Pressione nominale pompa 2.5 bar e portata 120 l/h.",
+        tenant_id="tenant_api_test",
+        session_id="sess_api_test",
+    )
+    with pytest.raises(PermissionError):
+        api_bottega.esegui_ingest(req_ing, api_key_header="chiave-sbagliata")
+
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(store_pgvector, "_SONDA_POSTGRES_ESEGUITA", True)
+    risolutore_artigiano.svuota_tutte_strutture_sessione("sess_api_test")
+
+    res_ing = api_bottega.esegui_ingest(req_ing, api_key_header="chiave-api-headless-test-2026")
+    assert res_ing["status"] == "ok"
+    assert res_ing["frammenti_inseriti"] == 1
+
+    req_solve = api_bottega.RichiestaSolve(
+        problema="Qual e la pressione nominale della pompa?",
+        dominio="tecnico",
+        tenant_id="tenant_api_test",
+        session_id="sess_api_test",
+    )
+    res_solve = api_bottega.esegui_solve(
+        req_solve,
+        api_key_header="chiave-api-headless-test-2026",
+        llm_fn=lambda _s, _u, schema: schema(
+            principio_guida_unico="Pressione nominale 2.5 bar",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Impianto spento",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Specifica nominale 2.5 bar",
+            azione_correttiva_singola="Verificare 2.5 bar",
+            esperimento_di_verifica_pratica="Lettura manometro",
+            risposta_finale_discorsiva="La pressione nominale della pompa e' 2.5 bar.",
+        ),
+    )
+    assert res_solve["semaforo"] == "VERDE"
+    assert res_solve["colore_nodo_ewd496a"] == "NERO"
+    assert res_solve["modalita_metodo"] == "RISPOSTA_DIRETTA"
+    risolutore_artigiano.svuota_tutte_strutture_sessione("sess_api_test")
+
+
 
 
 

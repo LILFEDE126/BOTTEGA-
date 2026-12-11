@@ -3,6 +3,7 @@ services:
     image: pgvector/pgvector:pg17
     container_name: bottega_pgvector
     restart: unless-stopped
+    mem_limit: 1g
     environment:
       POSTGRES_DB: ${DB_NAME:-bottega}
       POSTGRES_USER: ${DB_USER:-postgres}
@@ -23,6 +24,7 @@ services:
       dockerfile: Dockerfile
     container_name: bottega_app
     restart: unless-stopped
+    mem_limit: 2g
     depends_on:
       db:
         condition: service_healthy
@@ -38,7 +40,11 @@ services:
       OLLAMA_LLM_MODEL: ${OLLAMA_LLM_MODEL:-qwen2.5-coder:7b}
       OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
       LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      BOTTEGA_API_KEY: ${BOTTEGA_API_KEY:-}
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
     ports:
       - "127.0.0.1:8501:8501"
     extra_hosts:
