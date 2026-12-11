@@ -3158,6 +3158,71 @@ def test_api_bottega_headless_livello4_auth_e_openai_compatible_base_url(monkeyp
     risolutore_artigiano.svuota_tutte_strutture_sessione("sess_api_test")
 
 
+def test_tracciabilita_cifra_per_cifra_con_unita_passaggio_e_formula(monkeypatch):
+    frammenti_doc = [
+        {
+            "id": 1,
+            "titolo": "listino_ricambi_2026.pdf",
+            "sezione": "Page 3",
+            "testo": "Filtro idraulico serie K: prezzo unitario 35,00 EUR per 4 unita in kit standard.",
+        }
+    ]
+    contesto = frammenti_doc[0]["testo"]
+    risposta = "Il prezzo unitario e' 35,00 EUR; per 4 unita il totale e' 140,00 EUR, mentre 999,50 EUR non e' nel listino."
+
+    tabella = grounding_numerico.costruisci_tabella_tracciabilita_cifre(
+        risposta, contesto, frammenti=frammenti_doc
+    )
+    mappa = {r["valore"]: r for r in tabella}
+
+    assert "35.00" in mappa
+    assert mappa["35.00"]["stato"] == "trovato"
+    assert mappa["35.00"]["unita"] == "EUR"
+    assert "listino_ricambi_2026.pdf" in mappa["35.00"]["passaggio_fonte"]
+    assert "Page 3" in mappa["35.00"]["passaggio_fonte"]
+    assert mappa["35.00"]["formula"] == ""
+
+    assert "140.00" in mappa
+    assert mappa["140.00"]["stato"] == "calcolato"
+    assert mappa["140.00"]["unita"] == "EUR"
+    assert "35.00" in mappa["140.00"]["formula"] and "140.00" in mappa["140.00"]["formula"]
+
+    assert "999.50" in mappa
+    assert mappa["999.50"]["stato"] == "non_verificato"
+    assert mappa["999.50"]["passaggio_fonte"] == "Nessun riscontro nei frammenti"
+    assert mappa["999.50"]["formula"] == ""
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.92,
+            "s_dominio": 0.88,
+            "frammenti": frammenti_doc,
+        },
+    )
+    esito = risolutore_artigiano.risolvi_da_artigiano(
+        "Quanto costa il kit di 4 filtri idraulici serie K?",
+        dominio="tecnico",
+        llm_fn=lambda _s, _u, schema: schema(
+            principio_guida_unico="Listino ricambi vigente: 35,00 EUR x 4 = 140,00 EUR",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Listino vigente",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Calcolo kit standard 4 x 35,00 EUR = 140,00 EUR",
+            azione_correttiva_singola="Applicare 140,00 EUR",
+            esperimento_di_verifica_pratica="Verificare 35,00 EUR a Pagina 3",
+            risposta_finale_discorsiva="Il kit da 4 unita a 35,00 EUR ciascuna costa 140,00 EUR.",
+        ),
+    )
+    assert esito["colore_nodo_ewd496a"] == "NERO"
+    assert isinstance(esito.get("tracciabilita_cifre"), list)
+    stati_esito = {r["valore"]: r["stato"] for r in esito["tracciabilita_cifre"]}
+    assert stati_esito.get("35.00") == "trovato"
+    assert stati_esito.get("140.00") == "calcolato"
+
+
 
 
 

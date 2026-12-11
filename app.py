@@ -908,6 +908,21 @@ with tab_artigiano:
             st.markdown("### Risposta dai Documenti Utente")
         st.markdown(discorso_completo)
 
+        tabella_cifre = esito.get("tracciabilita_cifre") or []
+        if tabella_cifre:
+            st.markdown("#### 🔍 Tracciabilita Cifra-per-Cifra")
+            righe_tracciabilita_ui = [
+                {
+                    "Valore": str(r.get("valore", "")),
+                    "Stato": str(r.get("stato", "")),
+                    "Unita": str(r.get("unita", "")),
+                    "Fonte e Passaggio": str(r.get("passaggio_fonte", "")),
+                    "Formula": str(r.get("formula", "")),
+                }
+                for r in tabella_cifre
+            ]
+            st.dataframe(righe_tracciabilita_ui, use_container_width=True, hide_index=True)
+
         if risolutore_artigiano.ha_pagine_continua_in_sospeso(dominio_scelto):
             st.info("📖 More content available for this topic: click the button below (or type 'continua') to continue the explanation.")
             if st.button("➡️ Continue Reading — Next Part ('continua')", type="primary", key="btn_continua_sotto"):

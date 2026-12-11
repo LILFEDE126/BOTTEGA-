@@ -32,6 +32,7 @@ from grounding_numerico import (
     arrotonda_esatto_el_x8,
     classifica_nodo_tricolore,
     classifica_tripartita_valori,
+    costruisci_tabella_tracciabilita_cifre,
     estrai_percentuali_decimal,
     ripara_parola_troncata,
     suddividi_in_pagine_con_continua,
@@ -1873,6 +1874,7 @@ def _esegui_fase_rojo_con_ricerca(
             ),
             "frammenti_usati": [],
             "cifre_non_ancorate": [],
+            "tracciabilita_cifre": [],
             "sintesi_deterministica_attiva": sintesi_deterministica_attiva,
             "fonte_generazione": "SINTESI_DETERMINISTICA" if sintesi_deterministica_attiva else "LLM_NEURALE",
         }
@@ -2244,6 +2246,9 @@ def risolvi_da_artigiano(
     )
     contesto_totale = f"{problema}\n{contesto_rag}"
     tripartizione_valori = classifica_tripartita_valori(testo_uscita, contesto_totale)
+    tracciabilita_cifre = costruisci_tabella_tracciabilita_cifre(
+        testo_uscita, contesto_totale, frammenti=rag.get("frammenti", [])
+    )
     colore_nodo, cifre_errate = classifica_nodo_tricolore(testo_uscita, contesto_totale, domanda=problema)
     fonte_generazione = "SINTESI_DETERMINISTICA" if sintesi_deterministica_attiva else "LLM_NEURALE"
 
@@ -2435,6 +2440,7 @@ def risolvi_da_artigiano(
         "frammenti_usati": [framm.get("testo", "") for framm in rag.get("frammenti", [])],
         "cifre_non_ancorate": cifre_errate,
         "tripartizione_valori": tripartizione_valori,
+        "tracciabilita_cifre": tracciabilita_cifre,
         "barriera_bloccata": barriera_bloccata,
         "modalita_metodo": modalita_metodo,
         "stato_epistemico": stato_epistemico,
