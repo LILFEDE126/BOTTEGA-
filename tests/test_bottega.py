@@ -3308,6 +3308,29 @@ def test_classificazione_fonti_primarie_vs_web_generico_e_gate_conferma_2_stadi(
     assert "1689" in esito_stadio2["risposta_discorsiva"]
 
 
+def test_benchmark_e2e_comparativo_dry_run_offline_e_fixture_sintetiche():
+    import pathlib
+    from benchmarks import valuta_e2e_reale
+
+    radice = pathlib.Path(config.__file__).resolve().parent
+    percorso_ds = radice / "benchmarks" / "dataset_e2e_comparativo.json"
+    testo_grezzo = percorso_ds.read_text(encoding="utf-8").lower()
+    for parola_privata in ("vivibanca", "ecampus", "ahaslides", "hogwarts", "lembas", "davidelista"):
+        assert parola_privata not in testo_grezzo
+
+    report = valuta_e2e_reale.esegui_benchmark_e2e_dry_run(percorso_ds)
+    assert report["casi_totali"] == 30
+    assert report["LLM_CON_BOTTEGA"]["tasso_correttezza_pct"] == 100.0
+    assert report["LLM_CON_BOTTEGA"]["tasso_falso_verde_pct"] == 0.0
+    assert report["LLM_CON_BOTTEGA"]["isolamento_sessioni_pct"] == 100.0
+    assert report["LLM_CON_BOTTEGA"]["errori_numerici_bloccati"] > report["LLM_NUDO"]["errori_numerici_bloccati"]
+    assert report["LLM_CON_BOTTEGA"]["astensioni_corrette"] > report["LLM_NUDO"]["astensioni_corrette"]
+    assert report["LLM_CON_BOTTEGA"]["latenza_p95_ms"] >= 0.0
+
+    tabella_md = valuta_e2e_reale.formatta_tabella_comparativa(report)
+    assert "LLM_NUDO" in tabella_md and "LLM_CON_BOTTEGA" in tabella_md
+
+
 
 
 
