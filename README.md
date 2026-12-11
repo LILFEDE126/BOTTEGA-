@@ -1,6 +1,6 @@
 # Bottega Leonardesca & THE Engine
 
-[![Pure Unit Tests](https://img.shields.io/badge/tests-46%20passed-brightgreen?style=flat-square&logo=pytest)](tests/test_bottega.py)
+[![Pure Unit Tests](https://img.shields.io/badge/tests-55%2B%20passed-brightgreen?style=flat-square&logo=pytest)](tests/test_bottega.py)
 [![Architecture](https://img.shields.io/badge/THE%20Hierarchy-5%20Acyclic%20Rings%20(EWD196)-blue?style=flat-square)](config.py)
 [![Zero Frameworks](https://img.shields.io/badge/Dependencies-Zero%20LangChain%20%2F%20LlamaIndex-orange?style=flat-square)](requirements.txt)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
@@ -36,13 +36,25 @@ Every module at layer $L$ may import **exclusively** modules at layer $< L$. Bot
 
 ## Quick Start & Verification
 
-### 1. Run the 46 Pure Unit Tests (Zero Network, Zero DB, Zero LLM)
+### 1. Run the Pure Unit Tests (Zero Network, Zero DB, Zero LLM)
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
 python -m pytest -v
 ```
+
+### Formal Guarantees & Boundaries
+
+| Proprietà verificata | Ipotesi richieste | Perimetro | Test | Casi esclusi |
+| :--- | :--- | :--- | :--- | :--- |
+| Gerarchia aciclica `EWD196` (Livelli 0..4) | Moduli in `GERARCHIA_LIVELLI_THE` | Core `.py` | `test_gerarchia_aciclica_the_ewd196_sui_file_reali` | Script in `benchmarks/` |
+| Zero segreti & stop esfiltrazioni cloud | Provider/OCR opt-in espliciti | Core `.py` + UI | `test_zero_segreti_base64_url_key_e_clean_room_nei_sorgenti`, `test_nessuna_esfiltrazione_cloud_su_ollama_timeout_o_pdf_povero_numeri` | Policy di conservazione del provider cloud scelto dall'utente |
+| Isolamento RAM (`session_id`) & PG (`tenant_id`) | `session_id` / `tenant_id` distinti | 5 store RAM + PG | `test_isolamento_concorrente_ram_session_id_e_ttl_wipe`, `test_isolamento_multitenant_postgres_sql_ddl_idempotente_e_unique_composito` | Riuso volontario dello stesso ID |
+| Write-Barrier bloccante (segni, unità, `Decimal`) | Cifre/unità in formato numerico | Tutti i domini | `test_write_barrier_bloccante_senza_bypass_segni_unita_liste_e_tripartizione_valori` | Numeri espressi solo in lettere |
+| Router DAG 3 modalità & stati epistemici | Chiamata via `risolvi_da_artigiano` | Lettura / Verifica / Mutazione | `test_router_logico_condizionale_3_modalita_dag_zero_loop`, `test_distinzione_epistemica_errore_strumento_vs_dato_assente` | Scritture automatiche non approvate |
+
+> **Nota RRF (`1.3`):** il peso `1.3` su `tsv_simple` favorisce il match lessicale esatto a parità di rank singolo, ma non garantisce prevalenza matematica contro due rank 1 combinati (`1.0 + 1.0 = 2.0 > 1.3`).
 
 ### 2. Full Start via Docker (or double-click `avvia_da_chiavetta.bat` on Windows)
 ```powershell

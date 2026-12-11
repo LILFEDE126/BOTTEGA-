@@ -840,10 +840,44 @@ with tab_artigiano:
 
     esito = st.session_state.get("ultimo_esito_artigiano")
     if esito:
+        stato_ep = str(esito.get("stato_epistemico") or "VERIFICATO").upper()
+        mod_metodo = str(esito.get("modalita_metodo") or "RISPOSTA_DIRETTA").upper()
+        sem_corrente = str(esito.get("semaforo") or "ROJO").upper()
+        usa_web_est = bool(esito.get("ricerca_esterna_eseguita"))
+
+        if stato_ep == "ERRORE_STRUMENTO":
+            etichetta_copertura = "Errore Tecnico Strumento"
+        elif sem_corrente == "VERDE":
+            etichetta_copertura = f"Alta ({int(round(float(esito['s_max']) * 100))}%)"
+        elif sem_corrente == "AMBAR":
+            etichetta_copertura = f"Parziale — Copertura Incerta ({int(round(float(esito['s_max']) * 100))}%)"
+        else:
+            etichetta_copertura = f"Insufficiente ({int(round(float(esito['s_max']) * 100))}%)"
+
+        if stato_ep == "ERRORE_STRUMENTO":
+            etichetta_stato = "Errore Tecnico Strumento"
+        elif esito.get("modalita") == "RICERCA_PRIMA_DI_AGIRE":
+            etichetta_stato = "Stop Onesto — Dato Assente"
+        elif usa_web_est:
+            etichetta_stato = f"Fonti Esterne Opt-In ({mod_metodo})"
+        elif sem_corrente == "AMBAR":
+            etichetta_stato = f"Copertura Parziale ({mod_metodo})"
+        else:
+            etichetta_stato = f"Documenti Utente ({mod_metodo})"
+
+        trip_ui = esito.get("tripartizione_valori") or {}
+        n_trov = len(trip_ui.get("valori_trovati") or [])
+        n_calc = len(trip_ui.get("valori_calcolati") or [])
+        n_nonv = len(esito.get("cifre_non_ancorate") or [])
+        if esito.get("colore_nodo_ewd496a") == "NERO" and n_nonv == 0:
+            etichetta_valori = f"Trovati ({n_trov}) / Calcolati ({n_calc})"
+        else:
+            etichetta_valori = f"Non Riscontrati / Bloccati ({max(1, n_nonv)})"
+
         m1, m2, m3 = st.columns(3)
-        m1.metric("Document Match", f"{'High' if esito['semaforo'] == 'VERDE' else ('Partial' if esito['semaforo'] == 'AMBAR' else 'Not Found')} ({int(round(float(esito['s_max']) * 100))}%)")
-        m2.metric("Answer Status", "Verified from Your Files" if esito["modalita"] != "RICERCA_PRIMA_DI_AGIRE" else "Honest Stop — Missing Data")
-        m3.metric("Numbers & Facts Check", "100% Verified" if esito["colore_nodo_ewd496a"] == "NERO" else "Unverified Numbers Flagged")
+        m1.metric("Copertura delle Fonti Recuperate", etichetta_copertura)
+        m2.metric("Stato Epistemico & Metodo", etichetta_stato)
+        m3.metric("Valori Riscontrati nelle Fonti", etichetta_valori)
 
         parti_acc = st.session_state.get("parti_discorso_accumulate", [])
         if parti_acc:
@@ -859,8 +893,19 @@ with tab_artigiano:
         if esito.get("fonte_generazione") == "LLM_NEURALE":
             st.caption("🧠 Generazione Neurale LLM attiva (verificata da Strato L · A · D)")
         elif esito.get("fonte_generazione") == "SINTESI_DETERMINISTICA":
-            st.caption("⚙️ Sintesi Deterministica Locale attiva (Zero-Hallucination Mode)")
-        st.markdown("### Answer from Your Documents")
+            st.caption("⚙️ Sintesi Deterministica Locale attiva (modalita offline/fallback)")
+
+        if stato_ep == "ERRORE_STRUMENTO":
+            st.markdown("### Esito: Errore Tecnico Strumento (Nessuna Ipotesi Inventata)")
+            if esito.get("dettaglio_errore_strumento"):
+                st.warning(f"Dettaglio tecnico: {esito['dettaglio_errore_strumento']}")
+        elif usa_web_est:
+            st.markdown("### Risposta con Fonti Esterne (Prontuario / Pagine Web Opt-In)")
+            st.caption("Origine: ricerca esterna attivata esplicitamente dall'utente (separata dai Documenti Utente).")
+        elif sem_corrente == "AMBAR":
+            st.markdown("### Risposta a Copertura Parziale (Verifica Mirata Consigliata)")
+        else:
+            st.markdown("### Risposta dai Documenti Utente")
         st.markdown(discorso_completo)
 
         if risolutore_artigiano.ha_pagine_continua_in_sospeso(dominio_scelto):
@@ -1293,18 +1338,15 @@ st.markdown(
 with st.expander("Your Privacy, Data Handling & Verification Architecture (Strato L · Strato A · Strato D)"):
     st.markdown(
         """
-**1. Volatile In-Memory Data Handling & Privacy (Zero Permanent Cloud Storage)**
-- **RAM-Only Session Archive:** When you upload documents (`.pdf`, `.txt`, `.md`, `.csv`, `.py` — up to **30 files and 200 MB per session**), Bottega extracts and indexes text fragments exclusively in volatile memory (`_ARCHIVIO_MEMORIA_RAM` and your active browser session).
-- **No External Model Training:** Your uploaded files are never permanently stored on third-party servers and are never used to train external AI models.
-- **Instant Purge:** Clicking **"Clear All Uploaded Documents"** in the sidebar (or closing your session) immediately wipes all indexed fragments from volatile memory.
+**1. Trasparenza su Privacy e Gestione Dati (Locale On-Premise vs Cloud API)**
+- **Modalita Locale On-Premise (Ollama / `vLLM` + PostgreSQL locale):** Zero dati inviati a terzi. Tutti i documenti, gli embedding e le inferenze LLM restano esclusivamente sulla tua macchina o infrastruttura privata.
+- **Modalita Web RAM Effimera (Zero-Data-Retention locale):** I documenti caricati (`.pdf`, `.txt`, `.md`, `.csv`, `.py`) risiedono esclusivamente nella RAM volatile partizionata per `session_id` della sessione corrente (pulizia su reset o scadenza TTL), senza salvataggio permanente sul disco del server Bottega.
+- **Modalita Cloud API (se selezioni un provider cloud esterno o attivi OCR/ricerca web opt-in):** I soli frammenti selezionati per la richiesta vengono trasmessi al provider API scelto dall'utente (Gemini, Groq, OpenRouter, OpenAI, DeepSeek) e sono soggetti ai termini di servizio e alle policy di conservazione del provider selezionato. Bottega non invia mai dati silenziosamente a provider non scelti.
+- **Pulizia Sessione:** Cliccando **"Clear All Uploaded Documents"** nella sidebar si svuotano immediatamente tutte e 5 le strutture volatili della sola sessione corrente.
 
-**2. Three-Layer Verification Architecture (`Strato L` · `Strato A` · `Strato D`)**
-- **`Strato L` (Observation & Simplicity — Domain `generale`):** Inspects objective facts and AST structure first, applying the *Zero Clutter (`Zero Mucchio`)* principle to select a single guiding source and isolate discarded fragments in Point 6.
-- **`Strato A` (Pragmatic Guardrails — Domain `tecnico`):** Enforces explicit network timeouts, schema self-stabilization, concurrency protection, and binary field-falsification filters.
-- **`Strato D` (Formal Rigor & Write Barrier — Domain `normativo`):** Enforces the Law of the Excluded Miracle (`wp(S, false) = false`) and the **Tri-Color Write Barrier** in exact `Decimal` (`ROUND_HALF_UP`) arithmetic.
-
-**3. Shared Volatile Memory & Critical Judgment (Zero Blind Trust)**
-- Fragments stored in volatile memory are accessible across all three tools (**Tab 1**, **Tab 2**, and **Tab 3**), allowing you to cross-examine an entire document dossier.
-- **Nothing in memory is ever accepted uncritically:** Every query re-evaluates fragments through Hybrid RRF ranking, the Guarded Semaphore (`VERDE` / `AMBAR` / `ROJO`), the anti-clutter discard filter, and the `Strato D` Decimal Write Barrier. Any output containing even a single unverified number is immediately flagged as a **`GREY Node`** and blocked from certification.
+**2. Architettura di Verifica a Tre Strati (`Strato L` · `Strato A` · `Strato D`)**
+- **`Strato L` (Osservazione & Semplicita — Dominio `generale`):** Analizza prima i fatti oggettivi e la struttura AST, isolando gli elementi scartati per evitare l'effetto mucchio.
+- **`Strato A` (Guardrail Pragmatici — Dominio `tecnico`):** Impone timeout espliciti, isolamento per `session_id`/`tenant_id`, router DAG a 3 modalita (`RISPOSTA_DIRETTA`, `VERIFICA_MIRATA`, `PIANO_REVERSIBILE`) e separazione tra `VERIFICATO`, `NON_VERIFICATO` ed `ERRORE_STRUMENTO`.
+- **`Strato D` (Rigore Formale & Write-Barrier — Dominio `normativo`):** Impone la Legge del Miracolo Escluso (`wp(S, false) = false`) e la **Write-Barrier bloccante** in aritmetica esatta `Decimal` (`ROUND_HALF_UP`), con controllo su segni algebrici e unita' composte.
 """
     )
