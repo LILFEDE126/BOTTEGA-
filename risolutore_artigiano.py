@@ -3299,6 +3299,65 @@ def esporta_vault_wiki_zip(radice_vault: Optional[Path] = None) -> bytes:
     return buffer.getvalue()
 
 
+MAX_FILE_ZIP_VAULT: int = 500
+MAX_BYTE_SINGOLO_FILE_ZIP_VAULT: int = 10 * 1024 * 1024
+MAX_BYTE_TOTALI_ZIP_VAULT: int = 50 * 1024 * 1024
+
+
+def _valida_voci_zip_vault(zf: zipfile.ZipFile) -> None:
+    """Valida preventivamente tutte le voci di un archivio ZIP contro Zip Slip,
+    percorsi assoluti/drive Windows, symlink Unix e Zip Bomb (numero file e byte)."""
+    voci = zf.infolist()
+    if len(voci) > MAX_FILE_ZIP_VAULT:
+        raise ValueError(
+            f"Archivio ZIP rifiutato: supera il limite massimo di {MAX_FILE_ZIP_VAULT} file."
+        )
+    totale_dichiarato = 0
+    for info in voci:
+        modo_unix = (info.external_attr >> 16) & 0o170000
+        if modo_unix == 0o120000:
+            raise ValueError(f"Archivio ZIP rifiutato: symlink non consentito ({info.filename}).")
+        nome_grezzo = info.filename or ""
+        nome_norm = nome_grezzo.replace("\\", "/")
+        if (
+            nome_norm.startswith("/")
+            or bool(re.match(r"^[A-Za-z]:", nome_norm))
+            or ".." in [p for p in nome_norm.split("/") if p]
+        ):
+            raise ValueError(
+                f"Archivio ZIP rifiutato: percorso non sicuro o path traversal ({info.filename})."
+            )
+        if info.file_size > MAX_BYTE_SINGOLO_FILE_ZIP_VAULT:
+            raise ValueError(
+                f"Archivio ZIP rifiutato: file singolo oltre il limite di {MAX_BYTE_SINGOLO_FILE_ZIP_VAULT} byte."
+            )
+        totale_dichiarato += max(0, int(info.file_size))
+        if totale_dichiarato > MAX_BYTE_TOTALI_ZIP_VAULT:
+            raise ValueError(
+                f"Archivio ZIP rifiutato: dimensione totale decompressa oltre {MAX_BYTE_TOTALI_ZIP_VAULT} byte."
+            )
+
+
+def _leggi_voce_zip_limitata(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    byte_accumulati: int,
+) -> Tuple[bytes, int]:
+    """Legge una voce ZIP applicando il limite reale di byte decompressi per prevenire header falsificati."""
+    with zf.open(info, "r") as stream:
+        dati = stream.read(MAX_BYTE_SINGOLO_FILE_ZIP_VAULT + 1)
+    if len(dati) > MAX_BYTE_SINGOLO_FILE_ZIP_VAULT:
+        raise ValueError(
+            f"Archivio ZIP rifiutato: file reale oltre il limite di {MAX_BYTE_SINGOLO_FILE_ZIP_VAULT} byte."
+        )
+    nuovo_totale = byte_accumulati + len(dati)
+    if nuovo_totale > MAX_BYTE_TOTALI_ZIP_VAULT:
+        raise ValueError(
+            f"Archivio ZIP rifiutato: totale reale decompresso oltre {MAX_BYTE_TOTALI_ZIP_VAULT} byte."
+        )
+    return dati, nuovo_totale
+
+
 def importa_vault_wiki_zip(
     zip_bytes: bytes, radice_vault: Optional[Path] = None
 ) -> int:
@@ -3308,11 +3367,13 @@ def importa_vault_wiki_zip(
         inizializza_vault_wiki(radice_vault)
         buffer = io.BytesIO(zip_bytes)
         n_importati = 0
+        byte_accumulati = 0
         with zipfile.ZipFile(buffer, "r") as zf:
+            _valida_voci_zip_vault(zf)
             for info in zf.infolist():
                 if info.is_dir() or not info.filename.endswith(".md"):
                     continue
-                dati = zf.read(info.filename)
+                dati, byte_accumulati = _leggi_voce_zip_limitata(zf, info, byte_accumulati)
                 rel = info.filename.replace("\\", "/").lstrip("/")
                 _VAULT_MEMORIA_RAM[rel] = dati.decode("utf-8", errors="replace")
                 n_importati += 1
@@ -3333,19 +3394,23 @@ def importa_vault_wiki_zip(
     radice = inizializza_vault_wiki(radice_vault)
     buffer = io.BytesIO(zip_bytes)
     n_importati = 0
+    byte_accumulati = 0
     radice_risolta = radice.resolve()
 
     with zipfile.ZipFile(buffer, "r") as zf:
+        _valida_voci_zip_vault(zf)
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            percorso_rel = Path(info.filename)
+            percorso_rel = Path(info.filename.replace("\\", "/"))
             destinazione = (radice / percorso_rel).resolve()
-            if not str(destinazione).startswith(str(radice_risolta)):
-                continue
+            if not destinazione.is_relative_to(radice_risolta):
+                raise ValueError(
+                    f"Archivio ZIP rifiutato: destinazione fuori dalla radice del vault ({info.filename})."
+                )
 
+            dati, byte_accumulati = _leggi_voce_zip_limitata(zf, info, byte_accumulati)
             destinazione.parent.mkdir(parents=True, exist_ok=True)
-            dati = zf.read(info.filename)
             destinazione.write_bytes(dati)
             if destinazione.suffix.lower() == ".md":
                 n_importati += 1

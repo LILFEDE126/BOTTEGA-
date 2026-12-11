@@ -795,18 +795,24 @@ def _cerca_tramite_wikipedia_api(query: str, query_compatta: str) -> List[Tuple[
 
 
 def classifica_tier_fonte_esterna(url: str, origine: str = "") -> str:
-    """Classifica una fonte esterna in FONTE_PRIMARIA (domini istituzionali in FONTI_PRIMARIE_DOMINI
-    o prontuario ufficiale certificato) oppure WEB_GENERICO."""
+    """Classifica una fonte esterna in FONTE_PRIMARIA (solo schema http/https con hostname
+    esatto o sottodominio reale in FONTI_PRIMARIE_DOMINI, oppure prontuario interno senza URL)
+    altrimenti WEB_GENERICO."""
     url_pulito = (url or "").strip()
     if url_pulito:
         try:
-            host = (urllib.parse.urlparse(url_pulito).hostname or "").strip().lower()
+            parsed = urllib.parse.urlparse(url_pulito)
         except ValueError:
-            host = ""
-        if host:
-            for dom in config.FONTI_PRIMARIE_DOMINI:
-                if host == dom or host.endswith(f".{dom}"):
-                    return "FONTE_PRIMARIA"
+            return "WEB_GENERICO"
+        schema = (parsed.scheme or "").strip().lower()
+        host = (parsed.hostname or "").strip().lower()
+        if schema not in ("http", "https") or not host:
+            return "WEB_GENERICO"
+        for dom in config.FONTI_PRIMARIE_DOMINI:
+            dom_norm = dom.strip().lower()
+            if host == dom_norm or host.endswith(f".{dom_norm}"):
+                return "FONTE_PRIMARIA"
+        return "WEB_GENERICO"
     orig_low = (origine or "").strip().lower()
     if any(
         k in orig_low

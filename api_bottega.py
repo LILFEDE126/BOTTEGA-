@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 import config
+import logging_bottega
 import risolutore_artigiano
 import store_pgvector
 
@@ -71,13 +72,19 @@ def esegui_ingest(
 ) -> Dict[str, Any]:
     """Handler sottile POST /ingest: autentica, valida e delega l'indicizzazione al Livello 2."""
     verifica_api_key(api_key_header)
-    n_inseriti = store_pgvector.incasella_e_salva(
-        dominio=richiesta.dominio,
-        titolo=richiesta.titolo,
-        blocchi=[(richiesta.sezione, richiesta.testo)],
-        tenant_id=richiesta.tenant_id,
-        session_id=richiesta.session_id,
-    )
+    try:
+        n_inseriti = store_pgvector.incasella_e_salva(
+            dominio=richiesta.dominio,
+            titolo=richiesta.titolo,
+            blocchi=[(richiesta.sezione, richiesta.testo)],
+            tenant_id=richiesta.tenant_id,
+            session_id=richiesta.session_id,
+        )
+    except (PermissionError, ValueError):
+        raise
+    except Exception as err_ingest:
+        msg_pulito = logging_bottega.redigi_segreti_testo(str(err_ingest))
+        raise RuntimeError(f"Errore interno durante ingest: {msg_pulito}") from None
     return {
         "status": "ok",
         "frammenti_inseriti": n_inseriti,
@@ -104,13 +111,19 @@ def esegui_solve(
     }
     if llm_fn is not None:
         kwargs_solve["llm_fn"] = llm_fn
-    return risolutore_artigiano.risolvi_da_artigiano(**kwargs_solve)
+    try:
+        return risolutore_artigiano.risolvi_da_artigiano(**kwargs_solve)
+    except (PermissionError, ValueError):
+        raise
+    except Exception as err_solve:
+        msg_pulito = logging_bottega.redigi_segreti_testo(str(err_solve))
+        raise RuntimeError(f"Errore interno durante solve: {msg_pulito}") from None
 
 
 try:
     from fastapi import FastAPI, Header, HTTPException
 
-    app = FastAPI(title="Bottega Leonardesca Headless API", version="35.0")
+    app = FastAPI(title="Bottega Leonardesca Headless API", version="37.0")
 
     @app.get("/health")
     def endpoint_health() -> Dict[str, Any]:
@@ -127,6 +140,11 @@ try:
             return esegui_ingest(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:
             raise HTTPException(status_code=401, detail=str(err_auth)) from err_auth
+        except RuntimeError as err_int:
+            raise HTTPException(
+                status_code=500,
+                detail=logging_bottega.redigi_segreti_testo(str(err_int)),
+            ) from None
 
     @app.post("/solve")
     def endpoint_solve(
@@ -138,5 +156,10 @@ try:
             return esegui_solve(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:
             raise HTTPException(status_code=401, detail=str(err_auth)) from err_auth
+        except RuntimeError as err_int:
+            raise HTTPException(
+                status_code=500,
+                detail=logging_bottega.redigi_segreti_testo(str(err_int)),
+            ) from None
 except ImportError:
     app = None
