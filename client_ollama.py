@@ -405,10 +405,10 @@ def _normalizza_json_per_schema(contenuto_testo: str, schema_pydantic: Type[T]) 
     estratto_breve = risp_disc.splitlines()[0][:240].strip() or risp_disc[:240].strip()
     valori_default_campi = {
         "principio_guida_unico": estratto_breve,
-        "precondizione_wp_richiesta": "Verifica e riscontro documentale sui riferimenti dell'archivio tecnico certificato.",
-        "invariante_violato": "Mantenere piena aderenza ai parametri, alle specifiche e alle regole stabilite nel testo d'archivio.",
+        "precondizione_wp_richiesta": "Riscontro documentale sui frammenti recuperati dall'archivio.",
+        "invariante_violato": "Mantenere piena aderenza ai parametri, alle specifiche e alle regole stabilite nel testo d'origine.",
         "ipotesi_causale_unica": f"Regola documentale individuata: {estratto_breve}",
-        "azione_correttiva_singola": f"Applicare la prescrizione certificata: {estratto_breve}",
+        "azione_correttiva_singola": f"Applicare la prescrizione riscontrata nei frammenti: {estratto_breve}",
         "esperimento_di_verifica_pratica": "Controllare la corrispondenza puntuale di ciascun parametro, comando e regola con la documentazione d'origine.",
     }
     for campo_k, val_def in valori_default_campi.items():

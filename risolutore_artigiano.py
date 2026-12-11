@@ -27,6 +27,7 @@ from config import (
     TIMEOUT_OLLAMA_SECONDS,
 )
 from logging_bottega import log
+from geometria_semaforo import classifica_modalita_metodo, richiede_azione_mutativa_testo
 from grounding_numerico import (
     arrotonda_esatto_el_x8,
     classifica_nodo_tricolore,
@@ -310,6 +311,62 @@ class SoluzioneArtigiano(BaseModel):
     esperimento_di_verifica_pratica: str = Field(
         description="How to objectively measure whether postcondition R is satisfied"
     )
+    modalita_metodo: str = Field(
+        default="RISPOSTA_DIRETTA",
+        description="Acyclic 3-mode logical router outcome: RISPOSTA_DIRETTA, VERIFICA_MIRATA or PIANO_REVERSIBILE",
+    )
+    stato_epistemico: str = Field(
+        default="VERIFICATO",
+        description="Epistemic status: VERIFICATO, NON_VERIFICATO or ERRORE_STRUMENTO",
+    )
+    esito_diagnostico: str = Field(
+        default="causa_probabile",
+        description="Diagnostic state: causa_probabile, ipotesi_multiple_aperte or dati_insufficienti",
+    )
+    fatti_verificati: List[str] = Field(
+        default_factory=list,
+        description="Facts verified directly from retrieved sources or exact Decimal derivations",
+    )
+    fatti_non_verificati: List[str] = Field(
+        default_factory=list,
+        description="Missing or unverified facts/figures requiring targeted verification",
+    )
+    piano_rollback: str = Field(
+        default="",
+        description="Explicit rollback plan required whenever modalita_metodo is PIANO_REVERSIBILE",
+    )
+
+
+def _rileva_riproposizione_scarti(
+    soluzione: SoluzioneArtigiano,
+    ipotesi_escluse: List[str],
+) -> List[str]:
+    """Rileva se ipotesi_causale_unica o azione_correttiva_singola ripropongono una causa gia' scartata
+    o falsificata sul campo, impedendo cicli o regressioni logiche."""
+    proposta = f"{soluzione.ipotesi_causale_unica} {soluzione.azione_correttiva_singola}".lower()
+    if not proposta.strip():
+        return []
+    riproposte: List[str] = []
+    candidati_scarto = list(ipotesi_escluse or [])
+    for sc in soluzione.elementi_scartati_per_non_fare_mucchio:
+        sc_pulito = re.sub(r"^\[[^\]]+\]\s*", "", str(sc or "")).strip()
+        if sc_pulito and sc_pulito not in candidati_scarto:
+            candidati_scarto.append(sc_pulito)
+
+    for scarto in candidati_scarto:
+        sc_low = scarto.strip().lower()
+        if len(sc_low) < 4:
+            continue
+        if sc_low in proposta:
+            riproposte.append(scarto)
+            continue
+        token_scarto = [
+            t for t in re.findall(r"[a-zA-Z0-9_à-ÿ]{4,}", sc_low)
+            if t not in ("causa", "ipotesi", "verifica", "controllo", "sistema", "problema", "errore")
+        ]
+        if len(token_scarto) >= 2 and all(tok in proposta for tok in token_scarto[:3]):
+            riproposte.append(scarto)
+    return list(dict.fromkeys(riproposte))
 
 
 _ETICHETTE_FALSIFICATA = MappingProxyType({
@@ -1958,6 +2015,7 @@ def risolvi_da_artigiano(
             voce for voce in archivio_sess
             if not str(voce.get("titolo", "")).startswith("Ricerca:")
         ]
+    errore_strumento_rilevato: str = ""
     try:
         if recupera_con_semaforo is store_pgvector.recupera_con_semaforo or session_id != "default" or tenant_id != "default":
             rag = recupera_con_semaforo(
@@ -1973,8 +2031,23 @@ def risolvi_da_artigiano(
                 dominio=dominio,
                 top_k=15,
             )
-    except (psycopg2.Error, requests.exceptions.RequestException, RuntimeError):
+    except (psycopg2.Error, requests.exceptions.RequestException, RuntimeError) as err_rec:
+        errore_strumento_rilevato = f"Errore tecnico recupero archivio: {err_rec}"
         rag = {"semaforo": "ROJO", "s_max": 0.0, "s_dominio": 0.0, "frammenti": []}
+
+    if not errore_strumento_rilevato:
+        ha_pdf_scan = any(
+            "PDF_SCANSIONATO_SENZA_TESTO" in str(item.get("testo", ""))
+            for item in (rag.get("frammenti", []) or archivio_sess)
+        )
+        if ha_pdf_scan and (
+            not rag.get("frammenti")
+            or all("PDF_SCANSIONATO_SENZA_TESTO" in str(f.get("testo", "")) for f in rag.get("frammenti", []))
+        ):
+            errore_strumento_rilevato = (
+                "PDF_SCANSIONATO_SENZA_TESTO: documento scansionato senza strato testuale estraibile localmente."
+            )
+            rag = {"semaforo": "ROJO", "s_max": 0.0, "s_dominio": 0.0, "frammenti": []}
 
     semaforo = rag["semaforo"]
     ricerca_esterna_eseguita = False
@@ -1993,6 +2066,30 @@ def risolvi_da_artigiano(
             llm_fn,
         )
         if risultato_stop is not None:
+            stato_ep_stop = "ERRORE_STRUMENTO" if errore_strumento_rilevato else "NON_VERIFICATO"
+            mod_stop = classifica_modalita_metodo(
+                problema,
+                semaforo="ROJO",
+                ha_cause_multiple=False,
+                stato_epistemico=stato_ep_stop,
+                colore_nodo="GRIGIO",
+            )
+            risultato_stop["stato_epistemico"] = stato_ep_stop
+            risultato_stop["dettaglio_errore_strumento"] = errore_strumento_rilevato
+            risultato_stop["modalita_metodo"] = mod_stop
+            risultato_stop["esito_diagnostico"] = "dati_insufficienti"
+            risultato_stop["fatti_verificati"] = list(
+                risultato_stop.get("risultato", {}).get("fatti_accertati_nel_problema") or []
+            )
+            dato_manc = str(risultato_stop.get("risultato", {}).get("dato_esatto_mancante") or "").strip()
+            risultato_stop["fatti_non_verificati"] = (
+                [errore_strumento_rilevato] if errore_strumento_rilevato else ([dato_manc] if dato_manc else [])
+            )
+            risultato_stop["piano_rollback"] = (
+                "Nessuna modifica applicata: annullare l'operazione o ripristinare lo stato precedente prima di eseguire scritture."
+                if mod_stop == "PIANO_REVERSIBILE"
+                else ""
+            )
             return risultato_stop
 
     _arricchisci_con_prontuario_se_pertinente(
@@ -2187,6 +2284,67 @@ def risolvi_da_artigiano(
             extra={"code": "ART_WB_BLOCK_001"},
         )
 
+    riproposte_scarti = _rileva_riproposizione_scarti(soluzione, escluse_pulite)
+    ha_cause_multiple = bool(
+        "ipotesi multiple" in soluzione.ipotesi_causale_unica.lower()
+        or "cause multiple" in soluzione.ipotesi_causale_unica.lower()
+        or "oppure" in soluzione.ipotesi_causale_unica.lower()
+        or bool(riproposte_scarti)
+    )
+    if errore_strumento_rilevato:
+        stato_epistemico = "ERRORE_STRUMENTO"
+    elif colore_nodo == "NERO" and semaforo == "VERDE" and not riproposte_scarti:
+        stato_epistemico = "VERIFICATO"
+    else:
+        stato_epistemico = "NON_VERIFICATO"
+
+    modalita_metodo = classifica_modalita_metodo(
+        problema,
+        semaforo=semaforo,
+        ha_cause_multiple=ha_cause_multiple,
+        stato_epistemico=stato_epistemico,
+        colore_nodo=colore_nodo,
+    )
+    esito_diagnostico = (
+        "dati_insufficienti"
+        if stato_epistemico == "ERRORE_STRUMENTO" or semaforo == "ROJO"
+        else ("ipotesi_multiple_aperte" if ha_cause_multiple else "causa_probabile")
+    )
+    fatti_verif = list(soluzione.fatti_verificati) if soluzione.fatti_verificati else [
+        tronca_senza_spezzare_parola(str(f.get("testo", "")).strip(), 160)
+        for f in rag.get("frammenti", [])[:3]
+        if str(f.get("testo", "")).strip()
+    ]
+    fatti_non_verif = list(soluzione.fatti_non_verificati)
+    for c_err in cifre_errate:
+        voce_err = f"Valore non riscontrato nelle fonti: {c_err}"
+        if voce_err not in fatti_non_verif:
+            fatti_non_verif.append(voce_err)
+    for rip_sc in riproposte_scarti:
+        voce_rip = f"Riproposizione bloccata di ipotesi gia' scartata/falsificata: {rip_sc}"
+        if voce_rip not in fatti_non_verif:
+            fatti_non_verif.append(voce_rip)
+    if riproposte_scarti:
+        soluzione.risposta_finale_discorsiva = (
+            f"VERIFICA MIRATA OBBLIGATORIA: l'ipotesi proposta ripropone elementi gia' scartati "
+            f"({', '.join(riproposte_scarti)}). Eseguire il controllo discriminante senza ripetere ipotesi escluse.\n\n"
+            f"{soluzione.risposta_finale_discorsiva}"
+        )
+
+    piano_rollback_finale = (soluzione.piano_rollback or "").strip()
+    if modalita_metodo == "PIANO_REVERSIBILE" and not piano_rollback_finale:
+        piano_rollback_finale = (
+            "Ripristinare i file o la configurazione allo stato precedente (es. git restore / backup pre-modifica) "
+            "e rieseguire i controlli di verifica prima di applicare qualsiasi scrittura."
+        )
+
+    soluzione.modalita_metodo = modalita_metodo
+    soluzione.stato_epistemico = stato_epistemico
+    soluzione.esito_diagnostico = esito_diagnostico
+    soluzione.fatti_verificati = fatti_verif
+    soluzione.fatti_non_verificati = fatti_non_verif
+    soluzione.piano_rollback = piano_rollback_finale
+
     sol_dict = soluzione.model_dump()
     risposta_discorsiva_piena = formatta_risposta_artigiano_leggibile(
         sol_dict, "AZIONE_SINGOLA_VERIFICABILE", lingua=lingua_rilevata
@@ -2278,6 +2436,14 @@ def risolvi_da_artigiano(
         "cifre_non_ancorate": cifre_errate,
         "tripartizione_valori": tripartizione_valori,
         "barriera_bloccata": barriera_bloccata,
+        "modalita_metodo": modalita_metodo,
+        "stato_epistemico": stato_epistemico,
+        "dettaglio_errore_strumento": errore_strumento_rilevato,
+        "esito_diagnostico": esito_diagnostico,
+        "fatti_verificati": fatti_verif,
+        "fatti_non_verificati": fatti_non_verif,
+        "piano_rollback": piano_rollback_finale,
+        "riproposizione_scarti_bloccata": bool(riproposte_scarti),
         "sintesi_deterministica_attiva": sintesi_deterministica_attiva,
         "fonte_generazione": fonte_generazione,
     }

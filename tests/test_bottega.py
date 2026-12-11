@@ -2892,6 +2892,167 @@ def test_blocco_auto_grounding_enciclopedico_e_separazione_fonti_web(monkeypatch
     assert esito_web["s_max"] <= 0.60
 
 
+def test_router_logico_condizionale_3_modalita_dag_zero_loop(monkeypatch):
+    import geometria_semaforo
+
+    assert geometria_semaforo.classifica_modalita_metodo(
+        "Qual e la pressione nominale della caldaia?",
+        semaforo="VERDE",
+        ha_cause_multiple=False,
+        stato_epistemico="VERIFICATO",
+        colore_nodo="NERO",
+    ) == "RISPOSTA_DIRETTA"
+
+    assert geometria_semaforo.classifica_modalita_metodo(
+        "Perche cala la pressione?",
+        semaforo="AMBAR",
+        ha_cause_multiple=True,
+        stato_epistemico="NON_VERIFICATO",
+        colore_nodo="NERO",
+    ) == "VERIFICA_MIRATA"
+
+    assert geometria_semaforo.classifica_modalita_metodo(
+        "Modifica config.py e aggiorna la configurazione del database",
+        semaforo="VERDE",
+        ha_cause_multiple=False,
+        stato_epistemico="VERIFICATO",
+        colore_nodo="NERO",
+    ) == "PIANO_REVERSIBILE"
+
+    norm_json = client_ollama._normalizza_json_per_schema(
+        '{"risposta_finale_discorsiva": "Valore letto: 1.5 bar."}',
+        risolutore_artigiano.SoluzioneArtigiano,
+    )
+    assert "certificato" not in norm_json.lower()
+    assert "certificata" not in norm_json.lower()
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.90,
+            "s_dominio": 0.85,
+            "frammenti": [
+                {"id": 1, "titolo": "manuale.pdf", "testo": "Pressione nominale 1.5 bar. Vaso espansione 1.0 bar."}
+            ],
+        },
+    )
+
+    chiamate = {"n": 0}
+
+    def llm_ripropone_scarto(_sys, _usr, schema):
+        chiamate["n"] += 1
+        return schema(
+            principio_guida_unico="Pressione nominale 1.5 bar",
+            elementi_scartati_per_non_fare_mucchio=["[Falsificata sul campo] valvola sicurezza bloccata"],
+            precondizione_wp_richiesta="Impianto freddo",
+            invariante_violato="Conservazione pressione",
+            ipotesi_causale_unica="valvola sicurezza bloccata",
+            azione_correttiva_singola="Sostituire valvola sicurezza bloccata",
+            esperimento_di_verifica_pratica="Controllare manometro a 1.5 bar",
+            risposta_finale_discorsiva="La pressione nominale e' 1.5 bar.",
+        )
+
+    esito_scarto = risolutore_artigiano.risolvi_da_artigiano(
+        "Perche cala la pressione impianto?",
+        dominio="tecnico",
+        ipotesi_gia_escluse=["valvola sicurezza bloccata"],
+        llm_fn=llm_ripropone_scarto,
+    )
+    assert chiamate["n"] == 1
+    assert esito_scarto["riproposizione_scarti_bloccata"] is True
+    assert esito_scarto["modalita_metodo"] == "VERIFICA_MIRATA"
+    assert esito_scarto["stato_epistemico"] == "NON_VERIFICATO"
+
+    def llm_mutativa(_sys, _usr, schema):
+        return schema(
+            principio_guida_unico="Procedura aggiornamento sicuro",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Backup eseguito",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Aggiornamento parametro 1.5 bar",
+            azione_correttiva_singola="Proporre modifica reversibile",
+            esperimento_di_verifica_pratica="Verificare 1.5 bar",
+            risposta_finale_discorsiva="Proposta di modifica reversibile per impostare 1.5 bar.",
+        )
+
+    esito_mut = risolutore_artigiano.risolvi_da_artigiano(
+        "Modifica il file di configurazione per impostare 1.5 bar",
+        dominio="tecnico",
+        llm_fn=llm_mutativa,
+    )
+    assert esito_mut["modalita_metodo"] == "PIANO_REVERSIBILE"
+    assert len(esito_mut["piano_rollback"]) > 10
+
+
+def test_distinzione_epistemica_errore_strumento_vs_dato_assente(monkeypatch):
+    def recupera_ko(q, dominio="generale", top_k=15):
+        raise RuntimeError("Timeout PostgreSQL / rete simulato")
+
+    monkeypatch.setattr(risolutore_artigiano, "recupera_con_semaforo", recupera_ko)
+    esito_err = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la portata nominale?",
+        dominio="tecnico",
+        llm_fn=lambda _s, _u, schema: schema(
+            fatti_accertati_nel_problema=["Richiesta portata"],
+            dato_esatto_mancante="Portata nominale",
+            query_chirurgica_esterna="portata nominale",
+            ispezione_preliminare_sul_campo="Verifica connessione DB",
+        ),
+    )
+    assert esito_err["semaforo"] == "ROJO"
+    assert esito_err["stato_epistemico"] == "ERRORE_STRUMENTO"
+    assert "Timeout PostgreSQL" in esito_err["dettaglio_errore_strumento"]
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.80,
+            "s_dominio": 0.80,
+            "frammenti": [{"id": 1, "testo": "PDF_SCANSIONATO_SENZA_TESTO"}],
+        },
+    )
+    esito_scan = risolutore_artigiano.risolvi_da_artigiano(
+        "Riassumi il contratto scansionato",
+        dominio="generale",
+        llm_fn=lambda _s, _u, schema: schema(
+            fatti_accertati_nel_problema=["PDF scansionato"],
+            dato_esatto_mancante="Testo OCR",
+            query_chirurgica_esterna="testo contratto",
+            ispezione_preliminare_sul_campo="Attivare OCR opt-in",
+        ),
+    )
+    assert esito_scan["stato_epistemico"] == "ERRORE_STRUMENTO"
+    assert "PDF_SCANSIONATO_SENZA_TESTO" in esito_scan["dettaglio_errore_strumento"]
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "ROJO",
+            "s_max": 0.0,
+            "s_dominio": 0.0,
+            "frammenti": [],
+        },
+    )
+    esito_assente = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e l'aliquota speciale non presente?",
+        dominio="generale",
+        llm_fn=lambda _s, _u, schema: schema(
+            fatti_accertati_nel_problema=["Aliquota richiesta"],
+            dato_esatto_mancante="Aliquota speciale",
+            query_chirurgica_esterna="aliquota speciale",
+            ispezione_preliminare_sul_campo="Consultare allegato fiscale",
+        ),
+    )
+    assert esito_assente["semaforo"] == "ROJO"
+    assert esito_assente["stato_epistemico"] == "NON_VERIFICATO"
+    assert esito_assente["dettaglio_errore_strumento"] == ""
+
+
 
 
 

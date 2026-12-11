@@ -2,7 +2,7 @@
 """Layer 1 (THE): Pure vector geometry functions, RRF fusion and EWD472 guarded semaphore."""
 
 import math
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
     PESO_FTS_LINGUA,
@@ -87,3 +87,77 @@ def valuta_semaforo(
     if b_verde:
         return ("VERDE", round(s_max, 4))
     return ("AMBAR", round(s_max, 4))
+
+
+_VERBI_AZIONE_MUTATIVA = (
+    "modifica ",
+    "modificare ",
+    "aggiorna ",
+    "aggiornare ",
+    "elimina ",
+    "eliminare ",
+    "cancella ",
+    "cancellare ",
+    "scrivi nel file",
+    "riscrivi ",
+    "applica patch",
+    "esegui migrazione",
+    "deploy ",
+    "refactor ",
+    "rifattorizza ",
+    "crea file",
+    "crea tabella",
+    "drop table",
+    "alter table",
+    "update ",
+    "delete from",
+    "git commit",
+    "git push",
+    "git merge",
+    "installa ",
+    "disinstalla ",
+    "modify ",
+    "edit file",
+    "delete ",
+    "migrate ",
+)
+
+
+def richiede_azione_mutativa_testo(problema: str) -> bool:
+    """Determina in modo puro se la richiesta implica una scrittura o modifica su codice, config o DB."""
+    if not problema or not problema.strip():
+        return False
+    basso = " " + " ".join(problema.lower().split()) + " "
+    return any(verbo in basso for verbo in _VERBI_AZIONE_MUTATIVA)
+
+
+def classifica_modalita_metodo(
+    problema: str,
+    semaforo: str,
+    ha_cause_multiple: bool = False,
+    richiede_azione_mutativa: Optional[bool] = None,
+    stato_epistemico: str = "VERIFICATO",
+    colore_nodo: str = "NERO",
+) -> str:
+    """Router DAG aciclico puro a singolo passaggio (zero loop) per il Processo Logico Condizionale:
+    - PIANO_REVERSIBILE: richieste mutative o agentiche (5 passi + piano_rollback obbligatorio).
+    - VERIFICA_MIRATA: evidenza parziale, AMBAR/ROJO, GRIGIO, ERRORE_STRUMENTO o cause multiple.
+    - RISPOSTA_DIRETTA: lettura pura con evidenza completa (VERDE, NERO, VERIFICATO)."""
+    mutativa = (
+        richiede_azione_mutativa_testo(problema)
+        if richiede_azione_mutativa is None
+        else bool(richiede_azione_mutativa)
+    )
+    if mutativa:
+        return "PIANO_REVERSIBILE"
+    semaforo_norm = (semaforo or "ROJO").strip().upper()
+    stato_norm = (stato_epistemico or "NON_VERIFICATO").strip().upper()
+    nodo_norm = (colore_nodo or "GRIGIO").strip().upper()
+    if (
+        semaforo_norm != "VERDE"
+        or stato_norm != "VERIFICATO"
+        or nodo_norm != "NERO"
+        or ha_cause_multiple
+    ):
+        return "VERIFICA_MIRATA"
+    return "RISPOSTA_DIRETTA"
