@@ -301,6 +301,196 @@ def verifica_grounding_numerico(risposta: str, contesto: str) -> List[str]:
     return classifica_tripartita_valori(risposta, contesto)["valori_non_verificati"]
 
 
+_PATRON_UNITA_TRACCIABILITA = re.compile(
+    r"^\s*(°\s*c|°c|eur/kg|€/kg|eur/m2|€/m2|l/min|l/h|m3/h|kg/m3|kwh|kw|bar|euro|eur|€|\$|%|kg|cm|mm|hz|db|ohm|gradi|volt|ampere|watt|giorni|ore|mesi|anni)\b",
+    re.IGNORECASE,
+)
+
+
+def _estrai_unita_per_valore(testo: str, valore_norm: str) -> str:
+    """Estrae l'unita' di misura immediatamente adiacente a un valore numerico nella risposta o nel contesto."""
+    if not valore_norm:
+        return ""
+    if valore_norm.endswith("%"):
+        return "%"
+    parti_val = valore_norm.split()
+    if len(parti_val) >= 2:
+        return parti_val[1]
+    varianti = [valore_norm, valore_norm.replace(".", ",")]
+    for var in varianti:
+        m = re.search(re.escape(var), testo or "")
+        if m:
+            coda = (testo or "")[m.end() : m.end() + 18]
+            m_u = _PATRON_UNITA_TRACCIABILITA.match(coda)
+            if m_u:
+                u_raw = m_u.group(1).strip()
+                if u_raw in ("€", "euro", "Euro", "EURO", "eur", "Eur", "EUR"):
+                    return "EUR"
+                return u_raw.replace("€", "EUR")
+    return ""
+
+
+def _trova_passaggio_fonte(
+    valore_norm: str,
+    contesto: str,
+    frammenti: Optional[List[Dict[str, object]]] = None,
+) -> str:
+    """Individua il breve passaggio sorgente (con documento/sezione se disponibili) che attesta valore_norm."""
+    valore_base = valore_norm.split()[0] if valore_norm else ""
+    varianti = list(
+        dict.fromkeys(
+            v
+            for v in (
+                valore_base,
+                valore_base.replace(".", ","),
+                valore_base.rstrip("0").rstrip(".") if "." in valore_base and not valore_base.endswith("%") else "",
+                valore_base.replace(".", ",").rstrip("0").rstrip(",") if "." in valore_base and not valore_base.endswith("%") else "",
+            )
+            if v
+        )
+    )
+
+    if frammenti:
+        for framm in frammenti:
+            testo_f = str(framm.get("testo", "") or "")
+            titolo_f = str(framm.get("titolo", "") or "").strip()
+            sezione_f = str(framm.get("sezione", "") or "").strip()
+            for var in varianti:
+                idx = testo_f.find(var)
+                if idx != -1:
+                    inizio = max(0, idx - 45)
+                    fine = min(len(testo_f), idx + len(var) + 55)
+                    estratto = " ".join(testo_f[inizio:fine].split())
+                    pref = f"{titolo_f} ({sezione_f}): " if (titolo_f and sezione_f) else (f"{titolo_f}: " if titolo_f else "")
+                    return f"{pref}{estratto}".strip()
+
+    for var in varianti:
+        idx = (contesto or "").find(var)
+        if idx != -1:
+            inizio = max(0, idx - 45)
+            fine = min(len(contesto), idx + len(var) + 55)
+            return " ".join((contesto or "")[inizio:fine].split())
+
+    return "Nessun riscontro nei frammenti"
+
+
+def _ricostruisci_formula_derivata(
+    valore_target: Decimal,
+    dec_ctx: Set[Decimal],
+    pct_ctx: Set[Decimal],
+) -> str:
+    """Ricostruisce in modo deterministico l'operazione Decimal esatta che ha generato valore_target."""
+    operandi = sorted(x for x in dec_ctx if Decimal("0") < x < Decimal("10000000"))
+    for a in operandi:
+        for p in sorted(pct_ctx):
+            if p <= Decimal("0"):
+                continue
+            quota = (a * p) / Decimal("100")
+            if valore_target in (quota, arrotonda_esatto_el_x8(quota, 2)):
+                return f"{a} x {p}% = {arrotonda_esatto_el_x8(quota, 2)}"
+            somma_p = a + quota
+            if valore_target in (somma_p, arrotonda_esatto_el_x8(somma_p, 2)):
+                return f"{a} + {p}% = {arrotonda_esatto_el_x8(somma_p, 2)}"
+            if a > quota:
+                diff_p = a - quota
+                if valore_target in (diff_p, arrotonda_esatto_el_x8(diff_p, 2)):
+                    return f"{a} - {p}% = {arrotonda_esatto_el_x8(diff_p, 2)}"
+
+    for i, a in enumerate(operandi):
+        for b in operandi[i:]:
+            prod = a * b
+            if valore_target in (prod, arrotonda_esatto_el_x8(prod, 2)):
+                return f"{a} x {b} = {arrotonda_esatto_el_x8(prod, 2)}"
+            somma = a + b
+            if valore_target in (somma, arrotonda_esatto_el_x8(somma, 2)):
+                return f"{a} + {b} = {arrotonda_esatto_el_x8(somma, 2)}"
+            if a > b:
+                diff = a - b
+                if valore_target in (diff, arrotonda_esatto_el_x8(diff, 2)):
+                    return f"{a} - {b} = {arrotonda_esatto_el_x8(diff, 2)}"
+            elif b > a:
+                diff = b - a
+                if valore_target in (diff, arrotonda_esatto_el_x8(diff, 2)):
+                    return f"{b} - {a} = {arrotonda_esatto_el_x8(diff, 2)}"
+            if b != 0:
+                try:
+                    q_ab = arrotonda_esatto_el_x8(a / b, 2)
+                    if valore_target == q_ab:
+                        return f"{a} / {b} = {q_ab}"
+                except (InvalidOperation, ZeroDivisionError):
+                    pass
+            if a != 0:
+                try:
+                    q_ba = arrotonda_esatto_el_x8(b / a, 2)
+                    if valore_target == q_ba:
+                        return f"{b} / {a} = {q_ba}"
+                except (InvalidOperation, ZeroDivisionError):
+                    pass
+    return ""
+
+
+def costruisci_tabella_tracciabilita_cifre(
+    risposta: str,
+    contesto: str,
+    frammenti: Optional[List[Dict[str, object]]] = None,
+) -> List[Dict[str, str]]:
+    """Costruisce la tabella di tracciabilita' cifra-per-cifra (valore, stato, unita, passaggio_fonte, formula)
+    in modo puro (Livello 1) e 100% retrocompatibile con classifica_tripartita_valori."""
+    tripartizione = classifica_tripartita_valori(risposta, contesto)
+    risposta_pulita = _rimuovi_indici_elenco_inizio_riga(risposta or "")
+    contesto_pulito = contesto or ""
+
+    dec_ctx: Set[Decimal] = set()
+    pct_ctx = estrai_percentuali_decimal(contesto_pulito)
+    for intero_trovato in PATRON_INTERI_PURI.findall(contesto_pulito):
+        try:
+            dec_ctx.add(Decimal(intero_trovato))
+        except InvalidOperation:
+            pass
+    for token_match in PATRON_NUM.findall(contesto_pulito):
+        pulito = re.sub(r"[\s\xa0]", "", token_match)
+        dec_ctx.update(_converti_in_decimal_esatti(pulito))
+
+    record: List[Dict[str, str]] = []
+    for val in tripartizione["valori_trovati"]:
+        unita = _estrai_unita_per_valore(risposta_pulita, val) or _estrai_unita_per_valore(contesto_pulito, val)
+        passaggio = _trova_passaggio_fonte(val, contesto_pulito, frammenti=frammenti)
+        record.append({
+            "valore": val,
+            "stato": "trovato",
+            "unita": unita,
+            "passaggio_fonte": passaggio,
+            "formula": "",
+        })
+
+    for val in tripartizione["valori_calcolati"]:
+        unita = _estrai_unita_per_valore(risposta_pulita, val) or _estrai_unita_per_valore(contesto_pulito, val)
+        formula = ""
+        for cand_dec in _converti_in_decimal_esatti(re.sub(r"[\s\xa0]", "", val)):
+            formula = _ricostruisci_formula_derivata(cand_dec, dec_ctx, pct_ctx)
+            if formula:
+                break
+        record.append({
+            "valore": val,
+            "stato": "calcolato",
+            "unita": unita,
+            "passaggio_fonte": "Derivato aritmeticamente dai valori verificati nei frammenti",
+            "formula": formula,
+        })
+
+    for val in tripartizione["valori_non_verificati"]:
+        unita = _estrai_unita_per_valore(risposta_pulita, val)
+        record.append({
+            "valore": val,
+            "stato": "non_verificato",
+            "unita": unita,
+            "passaggio_fonte": "Nessun riscontro nei frammenti",
+            "formula": "",
+        })
+
+    return record
+
+
 def _rileva_coppie_entita_contesto(contesto: str, domanda: str) -> List[Tuple[str, str]]:
     """Automatically extracts (target, antagonist) pairs from context and question
     by analyzing model prefixes, numbered identifiers, tax years, and contrasting concepts."""

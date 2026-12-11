@@ -3158,6 +3158,179 @@ def test_api_bottega_headless_livello4_auth_e_openai_compatible_base_url(monkeyp
     risolutore_artigiano.svuota_tutte_strutture_sessione("sess_api_test")
 
 
+def test_tracciabilita_cifra_per_cifra_con_unita_passaggio_e_formula(monkeypatch):
+    frammenti_doc = [
+        {
+            "id": 1,
+            "titolo": "listino_ricambi_2026.pdf",
+            "sezione": "Page 3",
+            "testo": "Filtro idraulico serie K: prezzo unitario 35,00 EUR per 4 unita in kit standard.",
+        }
+    ]
+    contesto = frammenti_doc[0]["testo"]
+    risposta = "Il prezzo unitario e' 35,00 EUR; per 4 unita il totale e' 140,00 EUR, mentre 999,50 EUR non e' nel listino."
+
+    tabella = grounding_numerico.costruisci_tabella_tracciabilita_cifre(
+        risposta, contesto, frammenti=frammenti_doc
+    )
+    mappa = {r["valore"]: r for r in tabella}
+
+    assert "35.00" in mappa
+    assert mappa["35.00"]["stato"] == "trovato"
+    assert mappa["35.00"]["unita"] == "EUR"
+    assert "listino_ricambi_2026.pdf" in mappa["35.00"]["passaggio_fonte"]
+    assert "Page 3" in mappa["35.00"]["passaggio_fonte"]
+    assert mappa["35.00"]["formula"] == ""
+
+    assert "140.00" in mappa
+    assert mappa["140.00"]["stato"] == "calcolato"
+    assert mappa["140.00"]["unita"] == "EUR"
+    assert "35.00" in mappa["140.00"]["formula"] and "140.00" in mappa["140.00"]["formula"]
+
+    assert "999.50" in mappa
+    assert mappa["999.50"]["stato"] == "non_verificato"
+    assert mappa["999.50"]["passaggio_fonte"] == "Nessun riscontro nei frammenti"
+    assert mappa["999.50"]["formula"] == ""
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.92,
+            "s_dominio": 0.88,
+            "frammenti": frammenti_doc,
+        },
+    )
+    esito = risolutore_artigiano.risolvi_da_artigiano(
+        "Quanto costa il kit di 4 filtri idraulici serie K?",
+        dominio="tecnico",
+        llm_fn=lambda _s, _u, schema: schema(
+            principio_guida_unico="Listino ricambi vigente: 35,00 EUR x 4 = 140,00 EUR",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Listino vigente",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Calcolo kit standard 4 x 35,00 EUR = 140,00 EUR",
+            azione_correttiva_singola="Applicare 140,00 EUR",
+            esperimento_di_verifica_pratica="Verificare 35,00 EUR a Pagina 3",
+            risposta_finale_discorsiva="Il kit da 4 unita a 35,00 EUR ciascuna costa 140,00 EUR.",
+        ),
+    )
+    assert esito["colore_nodo_ewd496a"] == "NERO"
+    assert isinstance(esito.get("tracciabilita_cifre"), list)
+    stati_esito = {r["valore"]: r["stato"] for r in esito["tracciabilita_cifre"]}
+    assert stati_esito.get("35.00") == "trovato"
+    assert stati_esito.get("140.00") == "calcolato"
+
+
+def test_classificazione_fonti_primarie_vs_web_generico_e_gate_conferma_2_stadi(monkeypatch):
+    assert seed_bottega.classifica_tier_fonte_esterna("https://eur-lex.europa.eu/eli/reg/2024/1689") == "FONTE_PRIMARIA"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge") == "FONTE_PRIMARIA"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://www.agenziaentrate.gov.it/portale/circolari") == "FONTE_PRIMARIA"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://blog-generico.example.com/articolo") == "WEB_GENERICO"
+
+    ordinate = seed_bottega.arricchisci_e_ordina_fonti_esterne(
+        [
+            ("Blog Esterno", "Articolo generico https://blog-generico.example.com/guida sulla norma 1689."),
+            ("EUR-Lex Ufficiale", "Testo ufficiale https://eur-lex.europa.eu/eli/reg/2024/1689 regolamento europeo."),
+        ],
+        motivo_selezione="Verifica regolamento 1689",
+    )
+    assert len(ordinate) == 2
+    assert ordinate[0]["tier"] == "FONTE_PRIMARIA"
+    assert ordinate[1]["tier"] == "WEB_GENERICO"
+    assert "eur-lex.europa.eu" in ordinate[0]["url"]
+    assert ordinate[0]["data_rilevazione"].endswith("Z")
+
+    chiamate_ingest = {"n": 0}
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "incasella_e_salva",
+        lambda *a, **kw: chiamate_ingest.__setitem__("n", chiamate_ingest["n"] + 1) or 1,
+    )
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "ROJO",
+            "s_max": 0.10,
+            "s_dominio": 0.10,
+            "frammenti": [],
+        },
+    )
+
+    def finto_llm_2stadi(_s, _u, schema):
+        if schema is risolutore_artigiano.PianoRicercaArtigiano:
+            return schema(
+                fatti_accertati_nel_problema=["Verifica soglia normativa 2026"],
+                dato_esatto_mancante="Soglia regolamento 1689",
+                query_chirurgica_esterna="regolamento 1689 soglia tecnica",
+                ispezione_preliminare_sul_campo="Consultare fonte primaria",
+            )
+        return schema(
+            principio_guida_unico="Regolamento 1689 su EUR-Lex",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Conferma utente fonte esterna",
+            invariante_violato="Dato assente in archivio locale",
+            ipotesi_causale_unica="Soglia tecnica da fonte confermata",
+            azione_correttiva_singola="Applicare la soglia 1689",
+            esperimento_di_verifica_pratica="Verifica EUR-Lex",
+            risposta_finale_discorsiva="Secondo la fonte confermata EUR-Lex il regolamento 1689 fissa la soglia tecnica.",
+        )
+
+    esito_stadio1 = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la soglia tecnica del regolamento 1689?",
+        dominio="normativo",
+        cercatore_esterno_fn=lambda _q: [
+            ("Blog Tecnico", "Commento su https://blog-generico.example.com/1689 regolamento 1689 soglia tecnica."),
+            ("EUR-Lex", "Fonte ufficiale https://eur-lex.europa.eu/eli/reg/2024/1689 regolamento 1689 soglia tecnica."),
+        ],
+        llm_fn=finto_llm_2stadi,
+        richiedi_conferma_esterna=True,
+    )
+    assert esito_stadio1["semaforo"] == "ROJO"
+    assert esito_stadio1["stato_conferma_esterna"] == "IN_ATTESA_CONFERMA"
+    assert chiamate_ingest["n"] == 0
+    candidate = esito_stadio1["fonti_esterne_candidate"]
+    assert len(candidate) == 2
+    assert candidate[0]["tier"] == "FONTE_PRIMARIA"
+    assert candidate[1]["tier"] == "WEB_GENERICO"
+
+    esito_stadio2 = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la soglia tecnica del regolamento 1689?",
+        dominio="normativo",
+        llm_fn=finto_llm_2stadi,
+        fonti_esterne_confermate=[candidate[0]],
+    )
+    assert esito_stadio2["ricerca_esterna_eseguita"] is True
+    assert esito_stadio2["stato_conferma_esterna"] == "CONFERMATA_UTENTE"
+    assert esito_stadio2["semaforo"] == "AMBAR"
+    assert "1689" in esito_stadio2["risposta_discorsiva"]
+
+
+def test_benchmark_e2e_comparativo_dry_run_offline_e_fixture_sintetiche():
+    import pathlib
+    from benchmarks import valuta_e2e_reale
+
+    radice = pathlib.Path(config.__file__).resolve().parent
+    percorso_ds = radice / "benchmarks" / "dataset_e2e_comparativo.json"
+    testo_grezzo = percorso_ds.read_text(encoding="utf-8").lower()
+    for parola_privata in ("vivibanca", "ecampus", "ahaslides", "hogwarts", "lembas", "davidelista"):
+        assert parola_privata not in testo_grezzo
+
+    report = valuta_e2e_reale.esegui_benchmark_e2e_dry_run(percorso_ds)
+    assert report["casi_totali"] == 30
+    assert report["LLM_CON_BOTTEGA"]["tasso_correttezza_pct"] == 100.0
+    assert report["LLM_CON_BOTTEGA"]["tasso_falso_verde_pct"] == 0.0
+    assert report["LLM_CON_BOTTEGA"]["isolamento_sessioni_pct"] == 100.0
+    assert report["LLM_CON_BOTTEGA"]["errori_numerici_bloccati"] > report["LLM_NUDO"]["errori_numerici_bloccati"]
+    assert report["LLM_CON_BOTTEGA"]["astensioni_corrette"] > report["LLM_NUDO"]["astensioni_corrette"]
+    assert report["LLM_CON_BOTTEGA"]["latenza_p95_ms"] >= 0.0
+
+    tabella_md = valuta_e2e_reale.formatta_tabella_comparativa(report)
+    assert "LLM_NUDO" in tabella_md and "LLM_CON_BOTTEGA" in tabella_md
+
+
 
 
 

@@ -813,7 +813,19 @@ with tab_artigiano:
                             llm_fn=llm_selezionato_fn,
                             max_caratteri_turno=4000,
                             session_id=sid_ui,
+                            richiedi_conferma_esterna=bool(cerca_fuori),
                         )
+                        if esito.get("stato_conferma_esterna") == "IN_ATTESA_CONFERMA":
+                            st.session_state["fonti_esterne_in_attesa"] = list(
+                                esito.get("fonti_esterne_candidate") or []
+                            )
+                            st.session_state["contesto_conferma_esterna"] = {
+                                "problema": testo_input_effettivo,
+                                "dominio": dominio_scelto,
+                                "escluse": lista_escluse,
+                            }
+                        else:
+                            st.session_state["fonti_esterne_in_attesa"] = []
                         st.session_state["esito_principale_originale"] = esito
                         st.session_state["ultimo_esito_artigiano"] = esito
                         st.session_state["ultima_domanda_artigiano"] = testo_input_effettivo
@@ -837,6 +849,44 @@ with tab_artigiano:
                         f"Error during diagnostic execution ({provider_ui}): {err}"
                     )
                 )
+
+    fonti_attesa = st.session_state.get("fonti_esterne_in_attesa") or []
+    if fonti_attesa:
+        st.warning("Fonti esterne candidate in attesa di conferma esplicita (Gate a 2 Stadi).")
+        righe_fonti_ui = [
+            {
+                "Titolo": str(f.get("titolo", "")),
+                "URL": str(f.get("url", "")),
+                "Data": str(f.get("data_rilevazione", "")),
+                "Tier": str(f.get("tier", "WEB_GENERICO")),
+                "Motivo": str(f.get("motivo_selezione", "")),
+            }
+            for f in fonti_attesa
+        ]
+        st.dataframe(righe_fonti_ui, use_container_width=True, hide_index=True)
+        if st.button("Conferma e usa queste fonti esterne", type="primary", key="btn_conferma_fonti_esterne"):
+            ctx_conf = st.session_state.get("contesto_conferma_esterna") or {}
+            esito_conf = risolutore_artigiano.risolvi_da_artigiano(
+                str(ctx_conf.get("problema") or problema_testo.strip()),
+                dominio=str(ctx_conf.get("dominio") or dominio_scelto),
+                ipotesi_gia_escluse=list(ctx_conf.get("escluse") or []),
+                llm_fn=llm_selezionato_fn,
+                max_caratteri_turno=4000,
+                session_id=_ottieni_session_id_ui(),
+                fonti_esterne_confermate=fonti_attesa,
+            )
+            st.session_state["fonti_esterne_in_attesa"] = []
+            st.session_state["esito_principale_originale"] = esito_conf
+            st.session_state["ultimo_esito_artigiano"] = esito_conf
+            testo_conf = (
+                esito_conf.get("risultato", {}).get("risposta_finale_discorsiva")
+                or esito_conf.get("risposta_discorsiva")
+                or ""
+            )
+            st.session_state["parti_discorso_accumulate"] = [
+                risolutore_artigiano.rimuovi_coda_audit_6_punti(testo_conf) or testo_conf
+            ]
+            st.rerun()
 
     esito = st.session_state.get("ultimo_esito_artigiano")
     if esito:
@@ -907,6 +957,21 @@ with tab_artigiano:
         else:
             st.markdown("### Risposta dai Documenti Utente")
         st.markdown(discorso_completo)
+
+        tabella_cifre = esito.get("tracciabilita_cifre") or []
+        if tabella_cifre:
+            st.markdown("#### 🔍 Tracciabilita Cifra-per-Cifra")
+            righe_tracciabilita_ui = [
+                {
+                    "Valore": str(r.get("valore", "")),
+                    "Stato": str(r.get("stato", "")),
+                    "Unita": str(r.get("unita", "")),
+                    "Fonte e Passaggio": str(r.get("passaggio_fonte", "")),
+                    "Formula": str(r.get("formula", "")),
+                }
+                for r in tabella_cifre
+            ]
+            st.dataframe(righe_tracciabilita_ui, use_container_width=True, hide_index=True)
 
         if risolutore_artigiano.ha_pagine_continua_in_sospeso(dominio_scelto):
             st.info("📖 More content available for this topic: click the button below (or type 'continua') to continue the explanation.")

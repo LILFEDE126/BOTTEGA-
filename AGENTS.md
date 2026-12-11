@@ -135,15 +135,20 @@ Text inside node labels is sanitized by stripping unescaped double quotes and ba
 Before committing any change to Git, the agent **must** run and pass both verification test batteries:
 
 ```bash
-# 1. Pure Unit Test Battery (55+ pure offline tests, zero network, zero DB)
+# 1. Pure Unit Test Battery (59 pure offline tests, zero network, zero DB)
 python -m pytest -v
 
 # 2. Domain B2B Benchmark (25 real high-density test cases)
 python benchmarks/valuta_benchmark_verticale.py --check-only
+
+# 3. Synthetic E2E Comparative Benchmark (30 synthetic cases: naked LLM vs Bottega)
+python benchmarks/valuta_e2e_reale.py --dry-run
+# Optional live run against env-configured provider:
+# python benchmarks/valuta_e2e_reale.py --live --max-cases 5 --provider openai_compat
 ```
 
 ### Acceptance Thresholds
-- **Unit Tests:** 100% Passed (0 Failures, 0 Skipped, 0 AST comment violations).
+- **Unit Tests:** 59/59 Passed (100%, 0 Failures, 0 Skipped, 0 AST comment violations).
 - **B2B Benchmark:** 25/25 Passed (100%), Average latency $< 150\text{ ms}$, 0 relational barrier violations.
 - **Vault Hygiene:** `wiki_vault/wiki/synthesis/` must remain clean after test runs.
 

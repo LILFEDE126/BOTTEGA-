@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 from types import MappingProxyType
@@ -20,6 +21,7 @@ import requests
 from pydantic import BaseModel, Field
 
 from config import (
+    FONTI_PRIMARIE_DOMINI,
     MAX_CARATTERI_SINTESI_FALLBACK,
     MAX_CARATTERI_TURNO_DEFAULT,
     SOGLIA_S_MAX_FALLIMENTO_NORMATIVO,
@@ -32,6 +34,7 @@ from grounding_numerico import (
     arrotonda_esatto_el_x8,
     classifica_nodo_tricolore,
     classifica_tripartita_valori,
+    costruisci_tabella_tracciabilita_cifre,
     estrai_percentuali_decimal,
     ripara_parola_troncata,
     suddividi_in_pagine_con_continua,
@@ -1757,6 +1760,57 @@ def _intercetta_e_eroga_continua(
     }
 
 
+def _classifica_tier_fonte_interna(url: str, origine: str = "") -> str:
+    """Classifica in Livello 3 una fonte esterna rispetto a config.FONTI_PRIMARIE_DOMINI (zero import peer)."""
+    url_pulito = (url or "").strip()
+    if url_pulito:
+        try:
+            host = (urllib.parse.urlparse(url_pulito).hostname or "").strip().lower()
+        except ValueError:
+            host = ""
+        if host:
+            for dom in FONTI_PRIMARIE_DOMINI:
+                if host == dom or host.endswith(f".{dom}"):
+                    return "FONTE_PRIMARIA"
+    orig_low = (origine or "").strip().lower()
+    if any(
+        k in orig_low
+        for k in ("prontuario", "eur-lex", "normattiva", "gazzetta ufficiale", "agenzia delle entrate", "fondazione oic")
+    ):
+        return "FONTE_PRIMARIA"
+    return "WEB_GENERICO"
+
+
+def _costruisci_candidate_esterne_ordinate(
+    nuovi_blocchi: List[Tuple[str, str]],
+    query_ricerca: str,
+) -> List[Dict[str, str]]:
+    """Costruisce metadati completi per le fonti esterne candidate ordinando FONTE_PRIMARIA prima di WEB_GENERICO."""
+    data_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    motivo = f"Ricerca esterna opt-in per dato mancante: {tronca_senza_spezzare_parola(query_ricerca, 90)}"
+    candidate: List[Dict[str, str]] = []
+    for titolo, testo in nuovi_blocchi:
+        tit_str = str(titolo or "").strip()
+        txt_str = str(testo or "").strip()
+        m_url = re.search(r"https?://[^\s)\"'>]+", f"{tit_str} {txt_str}")
+        url_trovato = m_url.group(0).rstrip(".,;") if m_url else ""
+        if not url_trovato and tit_str.startswith("API Wikipedia:"):
+            voce = tit_str.split(":", 1)[1].strip().replace(" ", "_")
+            url_trovato = f"https://it.wikipedia.org/wiki/{urllib.parse.quote(voce)}"
+        tier = _classifica_tier_fonte_interna(url_trovato, tit_str)
+        candidate.append({
+            "titolo": tit_str,
+            "url": url_trovato,
+            "data_rilevazione": data_utc,
+            "tier": tier,
+            "motivo_selezione": motivo,
+            "anteprima": tronca_senza_spezzare_parola(txt_str, 220),
+            "testo": txt_str,
+        })
+    candidate.sort(key=lambda item: (0 if item["tier"] == "FONTE_PRIMARIA" else 1))
+    return candidate
+
+
 def _esegui_fase_rojo_con_ricerca(
     problema: str,
     dominio: str,
@@ -1767,6 +1821,8 @@ def _esegui_fase_rojo_con_ricerca(
     ipotesi_gia_escluse: Optional[List[str]],
     cercatore_esterno_fn: Optional[Callable[[str], List[Tuple[str, str]]]],
     llm_fn: Callable,
+    richiedi_conferma_esterna: bool = False,
+    fonti_esterne_confermate: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[dict, str, bool, Optional[dict]]:
     """Gestisce lo stato semaforo ROJO formulando il piano di ricerca o invocando il cercatore esterno."""
     rag = dict(rag_iniziale)
@@ -1793,12 +1849,59 @@ def _esegui_fase_rojo_con_ricerca(
         piano = _costruisci_piano_deterministico(problema, lingua=lingua_rilevata)
         sintesi_deterministica_attiva = True
 
-    if cercatore_esterno_fn is not None:
+    if fonti_esterne_confermate:
+        nuovi_blocchi = [
+            (
+                str(f.get("titolo") or "Fonte esterna confermata"),
+                str(f.get("testo") or f.get("anteprima") or ""),
+            )
+            for f in fonti_esterne_confermate
+            if str(f.get("testo") or f.get("anteprima") or "").strip()
+        ]
+        if nuovi_blocchi:
+            ricerca_esterna_eseguita = True
+            frammenti_esterni_coda = [
+                {"id": 1000 + indice_b, "testo": f"[{dominio.upper()}] {sez_b}: {txt_b}", "similitudine": 0.80}
+                for indice_b, (sez_b, txt_b) in enumerate(nuovi_blocchi, start=1)
+            ]
+            rag = {
+                "semaforo": "AMBAR",
+                "s_max": 0.55,
+                "s_dominio": 0.50,
+                "frammenti": frammenti_esterni_coda[:6],
+            }
+            semaforo = "AMBAR"
+    elif cercatore_esterno_fn is not None:
         chirurgica = (piano.query_chirurgica_esterna or "").strip()
         query_ricerca_est = chirurgica if chirurgica else problema.strip()
         nuovi_blocchi = cercatore_esterno_fn(query_ricerca_est)
         pertinenti = _verifica_pertinenza_blocchi_esterni(nuovi_blocchi, query_ricerca_est) if nuovi_blocchi else False
         if nuovi_blocchi and pertinenti:
+            if richiedi_conferma_esterna:
+                candidate_ordinate = _costruisci_candidate_esterne_ordinate(nuovi_blocchi, query_ricerca_est)
+                piano_dict = piano.model_dump()
+                risultato_attesa = {
+                    "semaforo": "ROJO",
+                    "s_max": float(arrotonda_esatto_el_x8(rag["s_max"], 4)),
+                    "modalita": "RICERCA_PRIMA_DI_AGIRE",
+                    "lingua": lingua_rilevata,
+                    "ricerca_esterna_eseguita": False,
+                    "stato_conferma_esterna": "IN_ATTESA_CONFERMA",
+                    "fonti_esterne_candidate": candidate_ordinate,
+                    "ipotesi_escluse_applicate": list(ipotesi_gia_escluse or []),
+                    "colore_nodo_ewd496a": "GRIGIO",
+                    "percentuali_conservate": True,
+                    "risultato": piano_dict,
+                    "risposta_discorsiva": formatta_risposta_artigiano_leggibile(
+                        piano_dict, "RICERCA_PRIMA_DI_AGIRE", lingua=lingua_rilevata
+                    ),
+                    "frammenti_usati": [],
+                    "cifre_non_ancorate": [],
+                    "tracciabilita_cifre": [],
+                    "sintesi_deterministica_attiva": sintesi_deterministica_attiva,
+                    "fonte_generazione": "SINTESI_DETERMINISTICA" if sintesi_deterministica_attiva else "LLM_NEURALE",
+                }
+                return rag, "ROJO", False, risultato_attesa
             ricerca_esterna_eseguita = True
             frammenti_utente_testa = [
                 {
@@ -1873,6 +1976,7 @@ def _esegui_fase_rojo_con_ricerca(
             ),
             "frammenti_usati": [],
             "cifre_non_ancorate": [],
+            "tracciabilita_cifre": [],
             "sintesi_deterministica_attiva": sintesi_deterministica_attiva,
             "fonte_generazione": "SINTESI_DETERMINISTICA" if sintesi_deterministica_attiva else "LLM_NEURALE",
         }
@@ -1992,6 +2096,8 @@ def risolvi_da_artigiano(
     max_caratteri_turno: int = 4000,
     session_id: str = "default",
     tenant_id: str = "default",
+    richiedi_conferma_esterna: bool = False,
+    fonti_esterne_confermate: Optional[List[Dict[str, Any]]] = None,
 ) -> dict:
     """Universal closed-loop diagnostic cycle with cross-lingual query translation and session/tenant isolation."""
     if not problema or not problema.strip():
@@ -2064,6 +2170,8 @@ def risolvi_da_artigiano(
             ipotesi_gia_escluse,
             cercatore_esterno_fn,
             llm_fn,
+            richiedi_conferma_esterna=richiedi_conferma_esterna,
+            fonti_esterne_confermate=fonti_esterne_confermate,
         )
         if risultato_stop is not None:
             stato_ep_stop = "ERRORE_STRUMENTO" if errore_strumento_rilevato else "NON_VERIFICATO"
@@ -2244,6 +2352,9 @@ def risolvi_da_artigiano(
     )
     contesto_totale = f"{problema}\n{contesto_rag}"
     tripartizione_valori = classifica_tripartita_valori(testo_uscita, contesto_totale)
+    tracciabilita_cifre = costruisci_tabella_tracciabilita_cifre(
+        testo_uscita, contesto_totale, frammenti=rag.get("frammenti", [])
+    )
     colore_nodo, cifre_errate = classifica_nodo_tricolore(testo_uscita, contesto_totale, domanda=problema)
     fonte_generazione = "SINTESI_DETERMINISTICA" if sintesi_deterministica_attiva else "LLM_NEURALE"
 
@@ -2425,6 +2536,8 @@ def risolvi_da_artigiano(
         "modalita": "AZIONE_SINGOLA_VERIFICABILE",
         "lingua": lingua_rilevata,
         "ricerca_esterna_eseguita": ricerca_esterna_eseguita,
+        "stato_conferma_esterna": "CONFERMATA_UTENTE" if fonti_esterne_confermate else "NON_RICHIESTA",
+        "fonti_esterne_candidate": list(fonti_esterne_confermate or []),
         "ipotesi_escluse_applicate": escluse_pulite,
         "colore_nodo_ewd496a": colore_nodo,
         "percentuali_conservate": pct_ok,
@@ -2435,6 +2548,7 @@ def risolvi_da_artigiano(
         "frammenti_usati": [framm.get("testo", "") for framm in rag.get("frammenti", [])],
         "cifre_non_ancorate": cifre_errate,
         "tripartizione_valori": tripartizione_valori,
+        "tracciabilita_cifre": tracciabilita_cifre,
         "barriera_bloccata": barriera_bloccata,
         "modalita_metodo": modalita_metodo,
         "stato_epistemico": stato_epistemico,
