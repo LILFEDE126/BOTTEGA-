@@ -30,6 +30,7 @@ from logging_bottega import log
 from grounding_numerico import (
     arrotonda_esatto_el_x8,
     classifica_nodo_tricolore,
+    classifica_tripartita_valori,
     estrai_percentuali_decimal,
     ripara_parola_troncata,
     suddividi_in_pagine_con_continua,
@@ -1767,12 +1768,12 @@ def _esegui_fase_rojo_con_ricerca(
                 semaforo = rag["semaforo"]
                 if semaforo == "ROJO":
                     rag = {
-                        "semaforo": "VERDE",
-                        "s_max": 0.85,
-                        "s_dominio": 0.80,
+                        "semaforo": "AMBAR",
+                        "s_max": 0.55,
+                        "s_dominio": 0.50,
                         "frammenti": (frammenti_utente_testa + frammenti_esterni_coda)[:6],
                     }
-                    semaforo = "VERDE"
+                    semaforo = "AMBAR"
                 elif frammenti_utente_testa:
                     testi_gia = {f.get("testo") for f in frammenti_utente_testa}
                     coda_rag = [f for f in rag.get("frammenti", []) if f.get("testo") not in testi_gia]
@@ -2068,13 +2069,19 @@ def risolvi_da_artigiano(
                     {"id": 1000 + indice_rec, "testo": f"[{dominio.upper()}] {sez_rec}: {txt_rec}", "similitudine": SOGLIA_S_MAX_RICERCA_EST_SUCCESSO}
                     for indice_rec, (sez_rec, txt_rec) in enumerate(nuovi_blocchi_recupero, start=1)
                 ]
+                e_fonte_ufficiale_verificata = any(
+                    str(sez_r).startswith(("API Wikipedia:", "Prontuario"))
+                    for sez_r, _ in nuovi_blocchi_recupero
+                )
+                semaforo_rec = "VERDE" if e_fonte_ufficiale_verificata else "AMBAR"
+                s_max_rec = SOGLIA_S_MAX_RICERCA_EST_SUCCESSO if e_fonte_ufficiale_verificata else 0.55
                 rag = {
-                    "semaforo": "VERDE",
-                    "s_max": SOGLIA_S_MAX_RICERCA_EST_SUCCESSO,
-                    "s_dominio": 0.90,
+                    "semaforo": semaforo_rec,
+                    "s_max": s_max_rec,
+                    "s_dominio": 0.90 if e_fonte_ufficiale_verificata else 0.50,
                     "frammenti": (frammenti_utente_rec + frammenti_est_rec)[:6],
                 }
-                semaforo = "VERDE"
+                semaforo = semaforo_rec
                 contesto_rag = "\n".join(
                     f"[Frammento {indice_f}] {framm['testo']}" for indice_f, framm in enumerate(rag["frammenti"], start=1)
                 )
@@ -2139,26 +2146,9 @@ def risolvi_da_artigiano(
         f"{soluzione.azione_correttiva_singola}"
     )
     contesto_totale = f"{problema}\n{contesto_rag}"
+    tripartizione_valori = classifica_tripartita_valori(testo_uscita, contesto_totale)
     colore_nodo, cifre_errate = classifica_nodo_tricolore(testo_uscita, contesto_totale, domanda=problema)
     fonte_generazione = "SINTESI_DETERMINISTICA" if sintesi_deterministica_attiva else "LLM_NEURALE"
-
-    if fonte_generazione == "LLM_NEURALE" and cifre_errate:
-        prob_low_num = problema.lower()
-        domanda_finanziaria_o_strumentale = any(
-            k_fin in prob_low_num
-            for k_fin in (
-                "euro", "€", "bar", "%", "fattura", "bilancio", "preventivo",
-                "imposta", "bando", "caldaia", "aliquota", "acconto", "iva",
-                "ires", "irap", "costo", "prezzo", "budget", "voucher", "tasso",
-            )
-        )
-        cifre_non_ordinali = [
-            c for c in cifre_errate
-            if str(c).strip() not in {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
-        ]
-        if not domanda_finanziaria_o_strumentale or not cifre_non_ordinali:
-            cifre_errate = []
-            colore_nodo = "NERO"
 
     pct_uscita = estrai_percentuali_decimal(testo_uscita)
     pct_contesto = estrai_percentuali_decimal(contesto_totale)
@@ -2175,6 +2165,26 @@ def risolvi_da_artigiano(
         log.warning(
             "Artigiano: la soluzione ha perso una percentuale ufficiale del contesto",
             extra={"code": "ART_PCT_001"},
+        )
+
+    barriera_bloccata = False
+    if colore_nodo == "GRIGIO":
+        barriera_bloccata = True
+        estratto_verificato = "\n".join(
+            f"- {tronca_senza_spezzare_parola(str(f.get('testo', '')).strip(), 220)}"
+            for f in rag.get("frammenti", [])[:3]
+            if str(f.get("testo", "")).strip()
+        )
+        elenco_non_ancorate = ", ".join(cifre_errate) if cifre_errate else "percentuali ufficiali non conservate"
+        soluzione.risposta_finale_discorsiva = (
+            f"BLOCCO WRITE-BARRIER (Nodo GRIGIO): rilevati valori non riscontrati o attribuiti erroneamente "
+            f"nelle fonti ({elenco_non_ancorate}). La prosa non ancorata e' stata bloccata prima della consegna.\n\n"
+            f"Estratti verificati dalle fonti:\n{estratto_verificato}"
+        )
+        log.warning(
+            "Write-Barrier bloccante attivata (Nodo GRIGIO): valori non ancorati=%s",
+            elenco_non_ancorate,
+            extra={"code": "ART_WB_BLOCK_001"},
         )
 
     sol_dict = soluzione.model_dump()
@@ -2266,6 +2276,8 @@ def risolvi_da_artigiano(
         "risposta_discorsiva": risposta_discorsiva_piena,
         "frammenti_usati": [framm.get("testo", "") for framm in rag.get("frammenti", [])],
         "cifre_non_ancorate": cifre_errate,
+        "tripartizione_valori": tripartizione_valori,
+        "barriera_bloccata": barriera_bloccata,
         "sintesi_deterministica_attiva": sintesi_deterministica_attiva,
         "fonte_generazione": fonte_generazione,
     }

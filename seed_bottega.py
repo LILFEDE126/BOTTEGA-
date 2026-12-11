@@ -792,54 +792,13 @@ def _cerca_tramite_wikipedia_api(query: str, query_compatta: str) -> List[Tuple[
     return trovati
 
 
-def _cerca_tramite_gemini_enciclopedico(
-    query: str, query_compatta: str, chiave_attiva: str
-) -> Optional[Tuple[str, str]]:
-    """Fallback deterministico su modelli Gemini per generare un paragrafo enciclopedico fattuale di soccorso."""
-    for mod_fb in config.MODELLI_FALLBACK_GEMINI:
-        try:
-            risposta_sintesi = requests.post(
-                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {chiave_attiva}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": mod_fb,
-                    "temperature": 0.0,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "Write a concise, strictly factual encyclopedic reference paragraph (5-7 sentences) "
-                                "in the exact same language as the user's query, stating the official text, "
-                                "formulas, article numbers, law dates, and technical rules for the requested topic."
-                            ),
-                        },
-                        {"role": "user", "content": query},
-                    ],
-                },
-                timeout=TIMEOUT_HTTP_MEDIO,
-            )
-            risposta_sintesi.raise_for_status()
-            testo_sintesi = risposta_sintesi.json()["choices"][0]["message"]["content"].strip()
-            if testo_sintesi:
-                return (
-                    f"Web Search AI (Gemini Grounding): {tronca_senza_spezzare_parola(query_compatta, MAX_CARATTERI_SNIPPET_WEB)}",
-                    testo_sintesi,
-                )
-        except (requests.exceptions.RequestException, KeyError, IndexError, ValueError) as err_fb:
-            log.warning("Fallback sintetico Gemini modello '%s' fallito: %s", mod_fb, err_fb, extra={"code": "SEED_WEB_002"})
-            continue
-    return None
-
-
 def cerca_nel_prontuario_esterno(
     query: str,
     provider: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> List[Tuple[str, str]]:
-    """Orchestra la cascata di ricerca esterna (Prontuario -> Grounding AI -> DuckDuckGo -> Wikipedia -> Fallback enciclopedico)."""
+    """Orchestra la cascata di ricerca esterna verificabile (Prontuario -> Grounding AI -> DuckDuckGo -> Wikipedia),
+    senza mai fabbricare auto-grounding enciclopedico sintetico."""
     trovati_locali = cerca_nel_prontuario_locale(query)
     if trovati_locali and requests.post is _REQUESTS_POST_ORIGINALE:
         return trovati_locali
@@ -867,11 +826,6 @@ def cerca_nel_prontuario_esterno(
     trovati_wiki = _cerca_tramite_wikipedia_api(query, query_compatta)
     if trovati_wiki:
         return trovati_wiki[:3]
-
-    if chiave_attiva and provider_attivo == "gemini" and requests.post is _REQUESTS_POST_ORIGINALE:
-        risultato_enc = _cerca_tramite_gemini_enciclopedico(query, query_compatta, chiave_attiva)
-        if risultato_enc:
-            return [risultato_enc]
 
     return [
         (

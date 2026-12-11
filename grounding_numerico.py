@@ -8,22 +8,27 @@ import re
 from typing import Dict, List, Optional, Set, Tuple
 
 PATRON_NUM = re.compile(
-    r"\d+(?:[.,]\d+)?\s*%"
-    r"|(?<!\d)\d{1,3}(?:\.\d{3})+(?:,\d+)?(?!\d)"
-    r"|(?<!\d)\d{1,3}(?:,\d{3})+\.\d+(?!\d)"
+    r"(?:(?<![0-9A-Za-z])-)?\d+(?:[.,]\d+)?\s*%"
+    r"|(?:(?<![0-9A-Za-z])-)?(?<!\d)\d{1,3}(?:\.\d{3})+(?:,\d+)?(?!\d)"
+    r"|(?:(?<![0-9A-Za-z])-)?(?<!\d)\d{1,3}(?:,\d{3})+\.\d+(?!\d)"
     r"|(?<!\d)\d{8,10}(?!\d)"
     r"|(?<!\d)(?:19|20)\d{2}(?!\d)"
-    r"|(?<!\d)\d+[.,]\d+(?!\d)"
+    r"|(?:(?<![0-9A-Za-z])-)?(?<!\d)\d+[.,]\d+(?!\d)"
 )
-PATRON_PERCENTUALE = re.compile(r"\d+(?:[.,]\d+)?\s*%")
-PATRON_MIGLIAIA = re.compile(r"^\d{1,3}(?:\.\d{3})+(?:,\d+)?$")
-PATRON_MIGLIAIA_EN_DEC = re.compile(r"^\d{1,3}(?:,\d{3})+\.\d+$")
-PATRON_MIGLIAIA_EN_INT = re.compile(r"^\d{1,3}(?:,\d{3})+$")
-PATRON_INTERI_PURI = re.compile(r"(?<![\d.,])\d+(?![\d%]|[.,]\d)")
+PATRON_PERCENTUALE = re.compile(r"(?:(?<![0-9A-Za-z])-)?\d+(?:[.,]\d+)?\s*%")
+PATRON_MIGLIAIA = re.compile(r"^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$")
+PATRON_MIGLIAIA_EN_DEC = re.compile(r"^-?\d{1,3}(?:,\d{3})+\.\d+$")
+PATRON_MIGLIAIA_EN_INT = re.compile(r"^-?\d{1,3}(?:,\d{3})+$")
+PATRON_INTERI_PURI = re.compile(r"(?<![\d.,])(?:(?<![0-9A-Za-z])-)?\d+(?![\d%]|[.,]\d)")
 PATRON_INTERI_TECNICI = re.compile(
-    r"(?<![\d.,])\d+(?=\s*(?:kwh|kw|litri|l/min|l/h|bar|euro|eur|€|\$|km|giorni|ore|mesi|anni|min|minuti|sec|secondi|cm|mm|kg|hz|db|ohm)\b)",
+    r"(?:(?<![0-9A-Za-z])-)?(?<![\d.,])\d+(?=\s*(?:°\s*c|°c|eur/kg|€/kg|eur/m2|€/m2|kwh|kw|litri|l/min|l/h|m3/h|kg/m3|bar|euro|eur|€|\$|km|giorni|ore|mesi|anni|min|minuti|sec|secondi|cm|mm|kg|hz|db|ohm|gradi|volt|ampere|watt)\b)",
     re.IGNORECASE,
 )
+PATRON_UNITA_COMPOSTA = re.compile(
+    r"((?:(?<![0-9A-Za-z])-)?\d+(?:[.,]\d+)?)\s*(°\s*c|°c|eur/kg|€/kg|eur/m2|€/m2|l/min|l/h|m3/h|kg/m3|kwh|kw|bar|%|kg|cm|mm|hz|db|ohm)",
+    re.IGNORECASE,
+)
+PATRON_INDICE_ELENCO_RIGA = re.compile(r"(?m)^(\s*(?:[-*]\s+)?)(?:\*\*)?\d+[.)](?:\*\*)?\s+")
 
 MAX_CARATTERI_PAGINA_DEFAULT: int = 2400
 LIMITE_PASSI_PAGINAZIONE: int = 10000
@@ -45,44 +50,74 @@ def _normalizza_separatore_decimale(cifra: str) -> str:
     return re.sub(r"[\s\xa0]", "", cifra).replace(",", ".")
 
 
+def _rimuovi_indici_elenco_inizio_riga(testo: str) -> str:
+    """Rimuove esclusivamente i marcatori ordinali di elenco a inizio riga (es. '1. ', '2) ', '**3.** ')
+    senza alterare mai numeri nel corpo del testo."""
+    if not testo:
+        return ""
+    return PATRON_INDICE_ELENCO_RIGA.sub(r"\1", testo)
+
+
+def _normalizza_unita_composta(unita: str) -> str:
+    """Normalizza una unita' di misura semplice o composta per il confronto deterministico."""
+    u = re.sub(r"\s+", "", unita.strip().lower())
+    return u.replace("€", "eur")
+
+
+def _estrai_coppie_valore_unita(testo: str) -> Set[Tuple[Decimal, str]]:
+    """Estrae coppie (valore_decimal, unita_normalizzata) per unita' semplici e composte (es. EUR/kg, °C, l/h)."""
+    risultato: Set[Tuple[Decimal, str]] = set()
+    for num_str, unit_str in PATRON_UNITA_COMPOSTA.findall(testo or ""):
+        pulito = _normalizza_separatore_decimale(num_str)
+        try:
+            risultato.add((Decimal(pulito), _normalizza_unita_composta(unit_str)))
+        except InvalidOperation:
+            continue
+    return risultato
+
+
 def _converti_in_decimal_esatti(token_pulito: str) -> Set[Decimal]:
-    """Converts a numeric token (EU thousands, EN thousands, or standard decimal) to exact Decimal values.
-    Cattura InvalidOperation per scartare in modo deterministico candidati numerici malformati."""
+    """Converts a numeric token (EU thousands, EN thousands, or standard decimal, preserving algebraic sign)
+    to exact Decimal values. Cattura InvalidOperation per scartare candidati malformati."""
     valori: Set[Decimal] = set()
     if not token_pulito or token_pulito.endswith("%"):
         return valori
 
+    negativo = token_pulito.startswith("-")
+    corpo = token_pulito[1:] if negativo else token_pulito
+    moltiplicatore = Decimal("-1") if negativo else Decimal("1")
+
     if PATRON_MIGLIAIA.match(token_pulito):
-        senza_punti = token_pulito.replace(".", "").replace(",", ".")
+        senza_punti = corpo.replace(".", "").replace(",", ".")
         try:
-            valori.add(Decimal(senza_punti))
+            valori.add(Decimal(senza_punti) * moltiplicatore)
         except InvalidOperation:
             pass
         return valori
 
     if PATRON_MIGLIAIA_EN_DEC.match(token_pulito):
-        senza_virgole = token_pulito.replace(",", "")
+        senza_virgole = corpo.replace(",", "")
         try:
-            valori.add(Decimal(senza_virgole))
+            valori.add(Decimal(senza_virgole) * moltiplicatore)
         except InvalidOperation:
             pass
         return valori
 
     if PATRON_MIGLIAIA_EN_INT.match(token_pulito):
         try:
-            valori.add(Decimal(token_pulito.replace(",", "")))
+            valori.add(Decimal(corpo.replace(",", "")) * moltiplicatore)
         except InvalidOperation:
             pass
         try:
-            valori.add(Decimal(token_pulito.replace(",", ".")))
+            valori.add(Decimal(corpo.replace(",", ".")) * moltiplicatore)
         except InvalidOperation:
             pass
         return valori
 
-    norm = token_pulito.replace(",", ".")
+    norm = corpo.replace(",", ".")
     if norm.count(".") <= 1:
         try:
-            valori.add(Decimal(norm))
+            valori.add(Decimal(norm) * moltiplicatore)
         except InvalidOperation:
             pass
     return valori
@@ -170,21 +205,25 @@ def _calcola_derivati_aritmetici_ammissibili(
     return derivati
 
 
-def verifica_grounding_numerico(risposta: str, contesto: str) -> List[str]:
-    """Returns the sorted list of figures cited in the response but absent from the context,
-    comparing Decimal values for percentages, thousands, technical decimals, and exact arithmetic derivations."""
-    raw_risp = PATRON_NUM.findall(risposta)
-    for match_int in PATRON_INTERI_TECNICI.findall(risposta):
+def classifica_tripartita_valori(risposta: str, contesto: str) -> Dict[str, List[str]]:
+    """Classifica ogni cifra/valore citato nella risposta in tre insiemi disgiunti:
+    valori_trovati (presenti nel contesto), valori_calcolati (derivati aritmetici Decimal ammissibili),
+    valori_non_verificati (cifre, segni o unita' composte non riscontrati nel contesto)."""
+    risposta_pulita = _rimuovi_indici_elenco_inizio_riga(risposta or "")
+    contesto_pulito = contesto or ""
+
+    raw_risp = PATRON_NUM.findall(risposta_pulita)
+    for match_int in PATRON_INTERI_TECNICI.findall(risposta_pulita):
         if match_int not in raw_risp:
             raw_risp.append(match_int)
-    raw_ctx = PATRON_NUM.findall(contesto)
+    raw_ctx = PATRON_NUM.findall(contesto_pulito)
 
     migliaia_ctx: Set[str] = set()
     altri_ctx: Set[str] = set()
     dec_ctx: Set[Decimal] = set()
-    pct_ctx = estrai_percentuali_decimal(contesto)
+    pct_ctx = estrai_percentuali_decimal(contesto_pulito)
 
-    for intero_trovato in PATRON_INTERI_PURI.findall(contesto):
+    for intero_trovato in PATRON_INTERI_PURI.findall(contesto_pulito):
         try:
             dec_ctx.add(Decimal(intero_trovato))
         except InvalidOperation:
@@ -201,30 +240,65 @@ def verifica_grounding_numerico(risposta: str, contesto: str) -> List[str]:
 
     derivati_validi = _calcola_derivati_aritmetici_ammissibili(dec_ctx, pct_ctx)
 
-    orfane: List[str] = []
+    trovati: List[str] = []
+    calcolati: List[str] = []
+    non_verificati: List[str] = []
+
     for token_match in raw_risp:
         pulito = re.sub(r"[\s\xa0]", "", token_match)
         cifra_normalizzata = _normalizza_separatore_decimale(token_match)
         e_migliaia = bool(PATRON_MIGLIAIA.match(pulito))
 
         if e_migliaia and cifra_normalizzata in migliaia_ctx:
+            trovati.append(cifra_normalizzata)
             continue
         if not e_migliaia and cifra_normalizzata in altri_ctx:
+            trovati.append(cifra_normalizzata)
             continue
         if cifra_normalizzata.endswith("%"):
             try:
-                if Decimal(cifra_normalizzata[:-1]) in pct_ctx:
+                val_pct = Decimal(cifra_normalizzata[:-1])
+                if val_pct in pct_ctx:
+                    trovati.append(cifra_normalizzata)
                     continue
             except InvalidOperation:
                 pass
-        else:
-            candidati_dec = _converti_in_decimal_esatti(pulito)
-            if candidati_dec and (candidati_dec & dec_ctx):
+            non_verificati.append(cifra_normalizzata)
+            continue
+
+        candidati_dec = _converti_in_decimal_esatti(pulito)
+        if candidati_dec and (candidati_dec & dec_ctx):
+            trovati.append(cifra_normalizzata)
+            continue
+        if candidati_dec and (candidati_dec & derivati_validi):
+            calcolati.append(cifra_normalizzata)
+            continue
+        non_verificati.append(cifra_normalizzata)
+
+    unita_ctx = _estrai_coppie_valore_unita(contesto_pulito)
+    if unita_ctx:
+        unita_risp = _estrai_coppie_valore_unita(risposta_pulita)
+        for val_u, unit_u in unita_risp:
+            if unit_u == "%":
                 continue
-            if candidati_dec and (candidati_dec & derivati_validi):
-                continue
-        orfane.append(cifra_normalizzata)
-    return sorted(set(orfane))
+            stesso_valore_altra_unita = any(
+                v_c == val_u and u_c != unit_u for v_c, u_c in unita_ctx
+            )
+            stessa_coppia = (val_u, unit_u) in unita_ctx
+            if stesso_valore_altra_unita and not stessa_coppia:
+                non_verificati.append(f"{val_u} {unit_u}")
+
+    return {
+        "valori_trovati": sorted(set(trovati)),
+        "valori_calcolati": sorted(set(calcolati)),
+        "valori_non_verificati": sorted(set(non_verificati)),
+    }
+
+
+def verifica_grounding_numerico(risposta: str, contesto: str) -> List[str]:
+    """Returns the sorted list of figures cited in the response but absent from the context,
+    comparing exact Decimal values (with algebraic sign and composite units) and arithmetic derivations."""
+    return classifica_tripartita_valori(risposta, contesto)["valori_non_verificati"]
 
 
 def _rileva_coppie_entita_contesto(contesto: str, domanda: str) -> List[Tuple[str, str]]:

@@ -2774,6 +2774,124 @@ def test_glossario_imposta_non_inquina_query_fiscali_e_zero_falso_verde_a_zero_m
     risolutore_artigiano.svuota_tutte_strutture_sessione(sid_zero)
 
 
+def test_write_barrier_bloccante_senza_bypass_segni_unita_liste_e_tripartizione_valori(monkeypatch):
+    contesto_segno = "Scostamento trimestrale registrato: +37,44% su base annua (intervallo 15-20 giorni, periodo 2024-2026, codice ERR-42, art. 2435-bis, range 10-15.000 EUR)."
+    col_segno, err_segno = grounding_numerico.classifica_nodo_tricolore(
+        "Lo scostamento registrato e' -37,44%.", contesto_segno
+    )
+    assert col_segno == "GRIGIO"
+    assert "-37.44%" in err_segno
+
+    col_range, err_range = grounding_numerico.classifica_nodo_tricolore(
+        "1. Intervallo operativo 15-20 giorni nel periodo 2024-2026.\n"
+        "2. Codice ERR-42 e art. 2435-bis con fascia 10-15.000 EUR e variazione 37,44%.",
+        contesto_segno,
+    )
+    assert col_range == "NERO"
+    assert err_range == []
+
+    col_unita, err_unita = grounding_numerico.classifica_nodo_tricolore(
+        "Prezzo unitario pari a 12,50 l/h.",
+        "Prezzo unitario certificato: 12,50 EUR/kg.",
+    )
+    assert col_unita == "GRIGIO"
+    assert any("l/h" in e for e in err_unita)
+
+    trip = grounding_numerico.classifica_tripartita_valori(
+        "Prezzo 100,00 EUR per 3 unita: totale 300,00 EUR, errore inventato 999,99 EUR.",
+        "Listino: prezzo unitario 100,00 EUR, quantita 3 unita.",
+    )
+    assert "100.00" in trip["valori_trovati"]
+    assert "300.00" in trip["valori_calcolati"]
+    assert "999.99" in trip["valori_non_verificati"]
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "VERDE",
+            "s_max": 0.90,
+            "s_dominio": 0.85,
+            "frammenti": [
+                {
+                    "id": 1,
+                    "titolo": "manuale_termico.pdf",
+                    "testo": "Modello Alpha temperatura operativa nominale 85,0 °C. Modello Beta temperatura 120,5 °C.",
+                }
+            ],
+        },
+    )
+
+    def finto_llm_allucinato(_sys, _usr, schema):
+        return schema(
+            principio_guida_unico="Temperatura nominale Modello Alpha",
+            elementi_scartati_per_non_fare_mucchio=["Modello Beta"],
+            precondizione_wp_richiesta="Sensore tarato",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Modello Alpha opera a 120,5 °C",
+            azione_correttiva_singola="Impostare soglia a 120,5 °C",
+            esperimento_di_verifica_pratica="Leggere termometro",
+            risposta_finale_discorsiva="Il Modello Alpha lavora a 120,5 °C.",
+        )
+
+    esito_blocco = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la temperatura operativa del Modello Alpha?",
+        dominio="tecnico",
+        llm_fn=finto_llm_allucinato,
+    )
+    assert esito_blocco["colore_nodo_ewd496a"] == "GRIGIO"
+    assert esito_blocco["barriera_bloccata"] is True
+    assert "BLOCCO WRITE-BARRIER" in esito_blocco["risposta_discorsiva"]
+
+
+def test_blocco_auto_grounding_enciclopedico_e_separazione_fonti_web(monkeypatch):
+    assert not hasattr(seed_bottega, "_cerca_tramite_gemini_enciclopedico")
+
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "ROJO",
+            "s_max": 0.10,
+            "s_dominio": 0.10,
+            "frammenti": [],
+        },
+    )
+    monkeypatch.setattr(risolutore_artigiano, "incasella_e_salva", lambda *a, **kw: 1)
+
+    def finto_llm_web(_sys, _usr, schema):
+        if schema is risolutore_artigiano.PianoRicercaArtigiano:
+            return schema(
+                fatti_accertati_nel_problema=["Richiesta norma esterna"],
+                dato_esatto_mancante="Norma ISO 99999",
+                query_chirurgica_esterna="norma iso 99999 parametro tecnico",
+                ispezione_preliminare_sul_campo="Verificare specifica",
+            )
+        return schema(
+            principio_guida_unico="Estratto web opt-in su norma ISO 99999",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Verifica diretta fonte primaria",
+            invariante_violato="Dato assente in archivio locale",
+            ipotesi_causale_unica="Parametro da fonte web esterna",
+            azione_correttiva_singola="Verificare documento ufficiale",
+            esperimento_di_verifica_pratica="Controllare bollettino ISO",
+            risposta_finale_discorsiva="Secondo la fonte web esterna la norma ISO 99999 definisce il parametro tecnico.",
+        )
+
+    esito_web = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e il parametro della norma ISO 99999?",
+        dominio="generale",
+        cercatore_esterno_fn=lambda _q: [
+            ("Web Esterno", "La norma ISO 99999 definisce il parametro tecnico di sicurezza.")
+        ],
+        llm_fn=finto_llm_web,
+    )
+    assert esito_web["ricerca_esterna_eseguita"] is True
+    assert esito_web["semaforo"] != "VERDE"
+    assert esito_web["semaforo"] == "AMBAR"
+    assert esito_web["s_max"] <= 0.60
+
+
 
 
 
