@@ -3442,6 +3442,41 @@ def test_whitelist_fonti_primarie_resiste_a_url_spoofing():
     assert seed_bottega.classifica_tier_fonte_esterna("https://sub.normattiva.it/doc") == "FONTE_PRIMARIA"
 
 
+def test_recupero_tabellare_codice_corto_e_calcolo_e2e15():
+    sid = "sess_tdd_e2e15"
+    store_pgvector.svuota_sessione_ram(sid)
+    doc_tabella = "| Codice | Qta | Prezzo_EUR |\n| P-10 | 5 | 42,00 |\n| P-20 | 3 | 110,00 |"
+    store_pgvector.incasella_e_salva(
+        "tecnico", "tabella_lotto.txt", [("Sezione 1", doc_tabella)], session_id=sid
+    )
+    domanda = "Quanto costa il lotto di 5 pezzi P-10 a 42,00 EUR ciascuno?"
+    rag = store_pgvector.recupera_con_semaforo(domanda, "tecnico", session_id=sid)
+    assert rag["semaforo"] == "VERDE"
+    assert len(rag["frammenti"]) >= 1
+
+    def finto_llm_lotto(_s, _u, schema):
+        return schema(
+            principio_guida_unico="Calcolo lotto su riga P-10",
+            elementi_scartati_per_non_fare_mucchio=["Riga P-20"],
+            precondizione_wp_richiesta="Tabella lotto con Qta 5 e Prezzo 42,00 EUR",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="5 x 42,00 = 210,00 EUR",
+            azione_correttiva_singola="Applicare il totale calcolato 210,00 EUR",
+            esperimento_di_verifica_pratica="Verifica moltiplicazione 5 x 42,00",
+            risposta_finale_discorsiva="Il lotto di 5 pezzi P-10 a 42,00 EUR ciascuno costa 210,00 EUR.",
+        )
+
+    esito = risolutore_artigiano.risolvi_da_artigiano(
+        domanda, dominio="tecnico", llm_fn=finto_llm_lotto, session_id=sid
+    )
+    assert esito["semaforo"] == "VERDE"
+    assert esito["colore_nodo_ewd496a"] == "NERO"
+    assert esito["stato_epistemico"] == "VERIFICATO"
+    assert "210,00" in esito["risposta_discorsiva"]
+    store_pgvector.svuota_sessione_ram(sid)
+
+
+
 
 
 

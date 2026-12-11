@@ -324,24 +324,35 @@ def _copertura_termini_specifici(
     query_tradotta: str,
     testo_frammento: str,
 ) -> Tuple[int, float]:
-    """Calculates how many non-generic domain-specific whole words (>= 5 chars) from the query appear in the fragment."""
+    """Calculates how many non-generic domain-specific whole words (>= 5 chars),
+    alphanumeric technical codes (e.g. P-10, F10) and decimal values from the query
+    appear in the fragment."""
     testo_q_norm = _normalizza_accenti_minuscolo(f"{query_originale} {query_tradotta}")
     token_q = {
         token_str for token_str in re.findall(r"[a-zñ]{5,}", testo_q_norm)
         if token_str not in PAROLE_POLISEMICHE_TRASVERSALI and token_str not in STOPWORDS_RICERCA_COMUNI
     }
-    if not token_q:
+    codici_q = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_q_norm))
+    decimali_q = set(re.findall(r"\b\d+[.,]\d+\b", testo_q_norm))
+    totale_q = len(token_q) + len(codici_q) + len(decimali_q)
+    if totale_q == 0:
         return (1, 1.0)
 
     testo_f_norm = _normalizza_accenti_minuscolo(testo_frammento)
     parole_f = set(re.findall(r"[a-zñ]{5,}", testo_f_norm))
+    codici_f = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_f_norm))
+    decimali_f = set(re.findall(r"\b\d+[.,]\d+\b", testo_f_norm))
 
-    trovati = sum(1 for token_str in token_q if _ha_match_parola_o_radice(token_str, parole_f))
-    if trovati <= 1 and len(token_q) >= 5:
+    trovati = (
+        sum(1 for token_str in token_q if _ha_match_parola_o_radice(token_str, parole_f))
+        + sum(1 for codice in codici_q if codice in codici_f)
+        + sum(1 for dec in decimali_q if dec in decimali_f)
+    )
+    if trovati <= 1 and totale_q >= 5:
         return (0, 0.0)
-    if 1 <= len(token_q) <= 3 and trovati >= 1:
-        return (max(2, trovati), max(0.35, trovati / len(token_q)))
-    rapporto = trovati / len(token_q)
+    if 1 <= totale_q <= 3 and trovati >= 1:
+        return (max(2, trovati), max(0.35, trovati / totale_q))
+    rapporto = trovati / totale_q
     return (trovati, rapporto)
 
 
@@ -1780,7 +1791,7 @@ def _valuta_singolo_frammento_ram(
     if str(item.get("titolo", "")).startswith("Ricerca:") and item.get("corpo"):
         testo_valutato = item["corpo"]
     testo_low = testo_valutato.lower()
-    token_set_low = set(re.findall(r"\d+(?:[.,]\d+)+|\w+", testo_low))
+    token_set_low = set(re.findall(r"[a-zA-Z]+-\d+|\d+(?:[.,]\d+)+|\w+", testo_low))
     titoli_slide_low = " ".join(re.findall(r"(?m)^### \[page \d+\][^\n]*", testo_low))
     match_count = 0
     for parola in parole_chiave:
@@ -2005,7 +2016,7 @@ def _recupera_da_archivio_ram(
                 "frammenti": [],
             }
 
-    token_estratti = re.findall(r"\d+(?:[.,]\d+)+|[a-zA-Z0-9_]+", query_bassa)
+    token_estratti = re.findall(r"[a-zA-Z]+-\d+|\d+(?:[.,]\d+)+|[a-zA-Z0-9_]+", query_bassa)
     parole_chiave = list(
         dict.fromkeys(
             token for token in token_estratti
