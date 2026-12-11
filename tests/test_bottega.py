@@ -1575,13 +1575,13 @@ def test_gen2_agentic_search_pulizia_markdown_slide_e_gen3_wiki(monkeypatch):
     pulito = store_pgvector.normalizza_spazi_testo_pdf(testo_corrotto)
     assert pulito == "Sette regole per tutti, difficile e biglietto\nNuova riga."
 
-    assert store_pgvector._e_slide_rumore_o_indice("/ AGENDA DEL GIORNO 2\nOggi dalle 9 alle 18") is True
-    assert store_pgvector._e_slide_rumore_o_indice("APPENDICE\nSOLO PER PREPARARE · NON SI PROIETTA") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Sette regole per chi legge\n01 Nomi che dicono cosa contengono") is False
-    assert store_pgvector._e_slide_rumore_o_indice("IL METODO · A OGNI TAPPA\nscrivete al posto di pass") is True
-    assert store_pgvector._e_slide_rumore_o_indice("LE SQUADRE · TAPPA PER TAPPA\nChi fa cosa nel team") is True
-    assert store_pgvector._e_slide_rumore_o_indice("LE REGOLE DI OGGI\n1. Niente AI: Copilot spento\n2. Ognuno tocca solo il suo file") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Binario 9¾: chi sale?\nTutti a bordo per la prima tappa") is True
+    assert store_pgvector._e_slide_rumore_o_indice("/ AGENDA DEL GIORNO 2\nOggi dalle 9 alle 18", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("APPENDICE\nSOLO PER PREPARARE · NON SI PROIETTA", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Sette regole per chi legge\n01 Nomi che dicono cosa contengono", profilo_pulizia="slide_didattiche") is False
+    assert store_pgvector._e_slide_rumore_o_indice("IL METODO · A OGNI TAPPA\nscrivete al posto di pass", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("LE SQUADRE · TAPPA PER TAPPA\nChi fa cosa nel team", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("LE REGOLE DI OGGI\n1. Niente AI: Copilot spento\n2. Ognuno tocca solo il suo file", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Binario 9¾: chi sale?\nTutti a bordo per la prima tappa", profilo_pulizia="slide_didattiche") is True
 
     match_interi = grounding_numerico.PATRON_INTERI_TECNICI.findall("da 1 a 5")
     assert "1" not in match_interi
@@ -1869,11 +1869,12 @@ def test_riparazione_ligature_ruff_camelcase_e_slug_wiki_puliti():
 
 def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresql():
     assert store_pgvector._e_slide_rumore_o_indice(
-        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz Pick Answer"
+        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz Pick Answer",
+        profilo_pulizia="slide_didattiche",
     ) is True
-    assert store_pgvector._e_slide_rumore_o_indice("VOCI DELLA RUOTA · I 15 NOMI") is True
-    assert store_pgvector._e_slide_rumore_o_indice("nel mazzo delle carte") is True
-    assert store_pgvector._e_slide_rumore_o_indice("bonus velocità per risposte rapide") is True
+    assert store_pgvector._e_slide_rumore_o_indice("VOCI DELLA RUOTA · I 15 NOMI", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("nel mazzo delle carte", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("bonus velocità per risposte rapide", profilo_pulizia="slide_didattiche") is True
 
     import grounding_numerico
     assert hasattr(grounding_numerico, "Dict")
@@ -2076,9 +2077,9 @@ def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresq
 
     cfg_g_v24 = config.get_llm_endpoint_config(provider="gemini", model="qwen2.5-coder:7b")
     assert cfg_g_v24["model"].startswith("gemini-")
-    assert store_pgvector._e_slide_rumore_o_indice("Il Club dei Duellanti Ron contro Hermione rictusempra") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Il motto per le sciarpe") is True
-    assert store_pgvector._e_slide_rumore_o_indice("Driver e navigator") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Il Club dei Duellanti Ron contro Hermione rictusempra", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Il motto per le sciarpe", profilo_pulizia="slide_didattiche") is True
+    assert store_pgvector._e_slide_rumore_o_indice("Driver e navigator", profilo_pulizia="slide_didattiche") is True
     assert risolutore_artigiano._bilancia_asterischi_markdown("**I guai più") == "I guai più"
     assert risolutore_artigiano._e_riga_incompleta_o_troncata("salva e") is True
     assert esito.get("fonte_generazione") in ("LLM_NEURALE", "SINTESI_DETERMINISTICA")
@@ -2735,6 +2736,42 @@ def test_isolamento_multitenant_postgres_sql_ddl_idempotente_e_unique_composito(
         assert params_q is not None and "tenant_alpha" in params_q
 
     risolutore_artigiano.svuota_tutte_strutture_sessione("sess_pg_test")
+
+
+def test_glossario_imposta_non_inquina_query_fiscali_e_zero_falso_verde_a_zero_match(monkeypatch):
+    query_fiscale = "Qual e l'aliquota dell'imposta sostitutiva sul TFR?"
+    query_tradotta = client_ollama.traduci_query_per_ricerca(query_fiscale)
+    assert "sette regole" not in query_tradotta.lower()
+    assert "codice pulito" not in query_tradotta.lower()
+    assert "imposta" not in store_pgvector.STOPWORDS_RICERCA_COMUNI
+
+    assert store_pgvector._e_slide_rumore_o_indice(
+        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz"
+    ) is False
+    assert store_pgvector._e_slide_rumore_o_indice(
+        "/ AHASLIDES · SLIDE 03 · DOMANDA 1\nIMPOSTAZIONI TIPO Quiz",
+        profilo_pulizia="slide_didattiche",
+    ) is True
+
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(store_pgvector, "_SONDA_POSTGRES_ESEGUITA", True)
+    sid_zero = "sess_zero_match_test"
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_zero)
+    store_pgvector.incasella_e_salva(
+        "generale",
+        "manuale_caldaia.pdf",
+        [("Pag 1", "Valvola sicurezza pressione nominale 3.0 bar temperatura massima 90 gradi.")],
+        session_id=sid_zero,
+    )
+    esito_off = store_pgvector.recupera_con_semaforo(
+        "Come si allevano i pinguini imperatore in Antartide?",
+        dominio="generale",
+        top_k=3,
+        session_id=sid_zero,
+    )
+    assert esito_off["semaforo"] == "ROJO"
+    assert esito_off["frammenti"] == []
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_zero)
 
 
 

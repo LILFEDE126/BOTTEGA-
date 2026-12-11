@@ -158,20 +158,14 @@ GLOSSARIO_MULTILINGUA_IT = MappingProxyType({
     "reembolsa": "rimborsa",
     "cuota": "quota",
     "obligaciones": "obbligazionario",
-    "metodo": "metodo codice pulito sette regole",
-    "scrittura": "scrittura codice pulito leggibile",
-    "impostare": "impostare codice pulito sette regole",
-    "imposta": "imposta codice pulito sette regole",
-    "fondamentali": "fondamentali sette regole codice pulito",
     "query": "query sql select from where join order by group by",
     "database": "database sql tabella tabelle select from where join",
     "sql": "sql query select from where join group by order by",
     "postgresql": "postgresql sql database query select from where join group by order by tabella",
     "postgres": "postgresql sql database query select from where join group by",
     "psql": "psql postgresql sql database query select dt",
-    "programmare": "programmare codice pulito sette regole python",
-    "programmazione": "programmazione codice pulito sette regole python",
-    "comprensibile": "comprensibile codice pulito sette regole leggibile",
+    "programmare": "programmare codice funzione python",
+    "programmazione": "programmazione codice funzione python",
 })
 
 PAROLE_SPIA_LINGUA = MappingProxyType({

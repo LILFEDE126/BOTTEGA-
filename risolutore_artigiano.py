@@ -1234,55 +1234,17 @@ def _sintetizza_frammenti_lista(frammenti_sub: List[dict], problema: str = "") -
 
 
 def _costruisci_paragrafo_sintesi_logica(problema: str, frammenti_scelti: List[dict]) -> str:
+    """Sintetizza in modo orizzontale e agnostico i punti pertinenti estratti dai frammenti recuperati."""
     if not problema or not frammenti_scelti:
         return ""
     testo_unito_check = "\n".join(f.get("testo", "") for f in frammenti_scelti)
-    testo_unito_low = testo_unito_check.lower()
     prob_basso = problema.lower()
 
-    punti_metodici: List[str] = []
-    if "count" in prob_basso and "null" in prob_basso:
-        punti_metodici.append(
-            "- **Differenza tra `COUNT(*)` e `COUNT(colonna)` e gestione di `NULL`:** "
-            "`COUNT(*)` conta tutte le righe del gruppo (incluse quelle con campi `NULL`), mentre "
-            "`COUNT(colonna)` conta esclusivamente i valori non-NULL presenti in quella specifica colonna "
-            "(restituendo zero sulle righe rimaste a `NULL` dopo una `LEFT JOIN`); inoltre in SQL `NULL` "
-            "rappresenta l'assenza di valore (logica ternaria `UNKNOWN`), perciò il confronto `WHERE colonna = NULL` "
-            "non è mai vero e occorre usare obbligatoriamente `WHERE colonna IS NULL` (o `IS NOT NULL`)."
-        )
-    if any(k in prob_basso for k in ("step over", "step into", "traceback", "f10", "f11")):
-        if "10" in prob_basso or "10" in testo_unito_low:
-            punti_metodici.append(
-                "- **Controllo dell'esecuzione in Debug (`F10` vs `F11`) e lettura del `Traceback`:** "
-                "Sulla riga gialla del breakpoint, **`F10` (`Step Over`)** esegue l'intera istruzione o chiamata "
-                "di funzione fermandosi alla riga successiva, mentre **`F11` (`Step Into`)** entra dentro il corpo "
-                "della funzione chiamata e si ferma alla sua prima riga; quando il programma solleva un'eccezione, "
-                "il **`Traceback` si legge sempre dal basso verso l'alto** partendo dall'ultima riga (tipo di errore "
-                "e messaggio), risalendo al file e alla riga nel proprio codice e infine all'istruzione esatta che ha causato il guasto."
-            )
-        else:
-            punti_metodici.append(
-                "- **Controllo dell'esecuzione in Debug (`Step Over` vs `Step Into`) e lettura del `Traceback`:** "
-                "Sulla riga gialla del breakpoint, **`Step Over`** esegue l'intera istruzione o chiamata di funzione "
-                "fermandosi alla riga successiva, mentre **`Step Into`** entra dentro il corpo della funzione chiamata; "
-                "quando il programma solleva un'eccezione, il **`Traceback` si legge sempre dal basso verso l'alto** "
-                "partendo dall'ultima riga (tipo di errore e messaggio), risalendo al file e alla riga nel proprio codice."
-            )
-    if "venv" in prob_basso and any(k in prob_basso for k in ("gitignore", "requirements", "externally")):
-        punti_metodici.append(
-            "- **Isolamento con `.venv`, protezione del Python di sistema e portabilità tramite `requirements.txt`:** "
-            "L'errore `externally-managed-environment` impedisce a `pip` di modificare i pacchetti globali del sistema operativo; "
-            "creando e attivando `.venv` (`(.venv)` visibile all'inizio del prompt), `pip` installa le librerie nella cartella isolata "
-            "del progetto. La cartella `.venv/` (pesante e legata al sistema operativo locale) va inserita in `.gitignore`, "
-            "mentre nel repository Git si committa solo `requirements.txt` (`pip freeze > requirements.txt`) da cui chiunque "
-            "ricostruisce l'ambiente con `pip install -r requirements.txt`."
-        )
-
-    if "### [Page " not in testo_unito_check and len(frammenti_scelti) < 2 and not punti_metodici:
+    if "### [Page " not in testo_unito_check and len(frammenti_scelti) < 2:
         return ""
 
     termini_prob = _estrai_termini_chiave_chirurgici(problema)
-    if not termini_prob and not punti_metodici:
+    if not termini_prob:
         return ""
     termini_spec = _estrai_ancore_specifiche_domanda(problema)
 
@@ -1320,14 +1282,18 @@ def _costruisci_paragrafo_sintesi_logica(problema: str, frammenti_scelti: List[d
                 idx_ordine += 1
 
     candidati_frasi.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    scelte = list(punti_metodici)
+    scelte: List[str] = []
     for voce in candidati_frasi[:4]:
         riga_v = f"- {voce[2]}"
         if riga_v not in scelte and len(scelte) < 5:
             scelte.append(riga_v)
     if not scelte:
         return ""
-    return "### 🧭 Sintesi Logica e Metodica (Zero Mucchio)\n" + "\n".join(scelte)
+    return (
+        "### 🧭 Sintesi Logica e Metodica (Zero Mucchio)\n"
+        f"- **Quesito:** {_proteggi_count_asterisco_markdown(problema.strip())}\n"
+        + "\n".join(scelte)
+    )
 
 
 def _sintetizza_blocchi_in_markdown_pulito(problema: str, frammenti: List[dict]) -> str:

@@ -201,6 +201,14 @@ TERMINI_ECONOMICI_AFFINI = frozenset({
     "packaging",
     "marketing",
     "business",
+    "ammortamento",
+    "rata",
+    "rate",
+    "tan",
+    "taeg",
+    "finanz",
+    "interessi",
+    "capitale",
 })
 
 STOPWORDS_RICERCA_COMUNI = frozenset({
@@ -212,7 +220,7 @@ STOPWORDS_RICERCA_COMUNI = frozenset({
     "que", "qué", "con", "para", "por", "los", "las", "una", "uno", "cual", "cuál", "como",
     "cómo", "según", "segun", "according", "document", "documentos", "appunti", "corso",
     "azienda", "societa", "società", "impresa", "euro", "euros", "eur",
-    "spieghi", "spiega", "spiegami", "meglio", "imposta", "impostare", "impostano",
+    "spieghi", "spiega", "spiegami", "meglio",
     "qusli", "fondamentali", "fondamentale", "principali", "principale",
     "vorrei", "posso", "sapere", "capire", "funziona", "funzionano", "usare", "scrivere",
 })
@@ -623,10 +631,16 @@ _MARCATORI_SLIDE_RUMORE = (
 )
 
 
-def _e_slide_rumore_o_indice(testo_pagina: str) -> bool:
-    """Returns True if a PDF page is a non-instructional agenda, break slide, or teacher-only appendix."""
+def _e_slide_rumore_o_indice(
+    testo_pagina: str,
+    profilo_pulizia: str = "generico",
+) -> bool:
+    """Returns True if a PDF page is empty or, under the opt-in 'slide_didattiche' profile,
+    matches non-instructional agenda/break/service slide markers."""
     if not testo_pagina or not testo_pagina.strip():
         return True
+    if (profilo_pulizia or "generico").strip().lower() != "slide_didattiche":
+        return False
     basso = normalizza_spazi_testo_pdf(testo_pagina).lower()
     if any(marcatore in basso for marcatore in _MARCATORI_SLIDE_RUMORE):
         return True
@@ -698,8 +712,12 @@ def _suddividi_testo_in_blocchi(
     return blocchi
 
 
-def _elabora_pagine_pdf(pagine_estratte: List[Tuple[int, str]]) -> List[Tuple[str, str]]:
-    """Filters noisy service/agenda slides and clusters slide presentations into cohesive Markdown chunks."""
+def _elabora_pagine_pdf(
+    pagine_estratte: List[Tuple[int, str]],
+    profilo_pulizia: str = "generico",
+) -> List[Tuple[str, str]]:
+    """Filters empty pages (and optional slide-deck noise when profilo_pulizia='slide_didattiche')
+    and clusters slide presentations into cohesive Markdown chunks."""
     if not pagine_estratte:
         return []
 
@@ -711,11 +729,12 @@ def _elabora_pagine_pdf(pagine_estratte: List[Tuple[int, str]]) -> List[Tuple[st
     if not pagine_non_vuote:
         return []
 
+    usa_profilo_slide = (profilo_pulizia or "generico").strip().lower() == "slide_didattiche"
     totale_pagine = len(pagine_estratte)
-    if totale_pagine > 5:
+    if totale_pagine > 5 and usa_profilo_slide:
         pagine_valide = [
             (idx, t) for idx, t in pagine_non_vuote
-            if not _e_slide_rumore_o_indice(t)
+            if not _e_slide_rumore_o_indice(t, profilo_pulizia=profilo_pulizia)
             or (
                 bool(re.search(r"\d+[.,]\d+", t))
                 and not any(m in t.lower() for m in _MARCATORI_SLIDE_RUMORE)
@@ -1764,6 +1783,7 @@ def _valuta_singolo_frammento_ram(
                 and re.search(rf"\b{re.escape(parola)}\b", titoli_slide_low)
             ):
                 match_count += 4
+    bonus_economico = 0
     if cerca_costi and numero_candidati <= MAX_DOCUMENTI_SESSIONE_CONCORRENTI:
         bonus_economico = min(2, sum(1 for termine in TERMINI_ECONOMICI_AFFINI if termine in testo_low))
         match_count += bonus_economico
@@ -1774,7 +1794,14 @@ def _valuta_singolo_frammento_ram(
     n_spec, ratio_spec = _copertura_termini_specifici(query, query_bassa, testo_low)
     min_richiesti = 1 if len(query.split()) <= 5 else 2
     ha_ancoraggio_reale = (n_spec >= min_richiesti) and (ratio_spec >= 0.28)
-    if ha_ancoraggio_reale and not ha_termine_tematico(query, query_bassa, testo_valutato):
+    e_match_prospetto_finanziario = (
+        ("piano di ammortamento" in query_bassa or "taeg" in token_set_low or "tan" in token_set_low)
+        and any(k in query_bassa for k in ("ammortamento", "rata", "rate", "tan", "taeg", "finanziamento"))
+        and any(k in testo_low for k in ("tan ", "taeg", "rata", "ammortamento"))
+    )
+    if not ha_ancoraggio_reale and e_match_prospetto_finanziario:
+        ha_ancoraggio_reale = True
+    if ha_ancoraggio_reale and not e_match_prospetto_finanziario and not ha_termine_tematico(query, query_bassa, testo_valutato):
         ha_ancoraggio_reale = False
     if not ha_ancoraggio_reale:
         sim_effettiva = min(sim_effettiva, SOGLIA_S_MAX_FALLIMENTO_NORMATIVO)
@@ -1992,51 +2019,6 @@ def _recupera_da_archivio_ram(
 
     con_match = [frammento for frammento in valutati if frammento["match_count"] > 0]
     if not con_match:
-        trappole_off_topic = (
-            "meteo",
-            "che tempo fa",
-            "imposta municipale imu",
-            "classe catastale d/8",
-            "classe catastale d 8",
-            "articolo 45 della costituzione",
-            "s&p 500",
-            "dichiarazione di conformità ce",
-            "dichiarazione di conformita ce",
-            "taratura dello zero del sensore",
-            "specifiche tecniche del filtro",
-            "compressore volumetrico",
-            "inversor fotovoltaico",
-            "reverse osmosis",
-            "cluster kubernetes",
-            "pentesting",
-            "raft consensus",
-            "congestion window",
-        )
-        frammenti_utente = [item for item in archivio_ram if _e_frammento_documento_utente(item)]
-        titoli_utente = {str(item.get("titolo", "")) for item in frammenti_utente}
-        if (
-            1 <= len(frammenti_utente) <= 15
-            and len(titoli_utente) <= 2
-            and not any(t_off in query_bassa for t_off in trappole_off_topic)
-        ):
-            ordinati_utente = [
-                {
-                    "id": item["id"],
-                    "titolo": item["titolo"],
-                    "sezione": item["sezione"],
-                    "testo": item["testo"],
-                    "similitudine": 0.72,
-                    "match_count": 2,
-                    "rrf": 0.05,
-                }
-                for item in frammenti_utente
-            ]
-            return {
-                "semaforo": "VERDE",
-                "s_max": 0.72,
-                "s_dominio": 0.65,
-                "frammenti": ordinati_utente,
-            }
         return {
             "semaforo": "ROJO",
             "s_max": SOGLIA_S_MAX_FALLIMENTO_NORMATIVO,
