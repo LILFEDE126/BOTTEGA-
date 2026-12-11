@@ -3223,6 +3223,91 @@ def test_tracciabilita_cifra_per_cifra_con_unita_passaggio_e_formula(monkeypatch
     assert stati_esito.get("140.00") == "calcolato"
 
 
+def test_classificazione_fonti_primarie_vs_web_generico_e_gate_conferma_2_stadi(monkeypatch):
+    assert seed_bottega.classifica_tier_fonte_esterna("https://eur-lex.europa.eu/eli/reg/2024/1689") == "FONTE_PRIMARIA"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge") == "FONTE_PRIMARIA"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://www.agenziaentrate.gov.it/portale/circolari") == "FONTE_PRIMARIA"
+    assert seed_bottega.classifica_tier_fonte_esterna("https://blog-generico.example.com/articolo") == "WEB_GENERICO"
+
+    ordinate = seed_bottega.arricchisci_e_ordina_fonti_esterne(
+        [
+            ("Blog Esterno", "Articolo generico https://blog-generico.example.com/guida sulla norma 1689."),
+            ("EUR-Lex Ufficiale", "Testo ufficiale https://eur-lex.europa.eu/eli/reg/2024/1689 regolamento europeo."),
+        ],
+        motivo_selezione="Verifica regolamento 1689",
+    )
+    assert len(ordinate) == 2
+    assert ordinate[0]["tier"] == "FONTE_PRIMARIA"
+    assert ordinate[1]["tier"] == "WEB_GENERICO"
+    assert "eur-lex.europa.eu" in ordinate[0]["url"]
+    assert ordinate[0]["data_rilevazione"].endswith("Z")
+
+    chiamate_ingest = {"n": 0}
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "incasella_e_salva",
+        lambda *a, **kw: chiamate_ingest.__setitem__("n", chiamate_ingest["n"] + 1) or 1,
+    )
+    monkeypatch.setattr(
+        risolutore_artigiano,
+        "recupera_con_semaforo",
+        lambda q, dominio="generale", top_k=15: {
+            "semaforo": "ROJO",
+            "s_max": 0.10,
+            "s_dominio": 0.10,
+            "frammenti": [],
+        },
+    )
+
+    def finto_llm_2stadi(_s, _u, schema):
+        if schema is risolutore_artigiano.PianoRicercaArtigiano:
+            return schema(
+                fatti_accertati_nel_problema=["Verifica soglia normativa 2026"],
+                dato_esatto_mancante="Soglia regolamento 1689",
+                query_chirurgica_esterna="regolamento 1689 soglia tecnica",
+                ispezione_preliminare_sul_campo="Consultare fonte primaria",
+            )
+        return schema(
+            principio_guida_unico="Regolamento 1689 su EUR-Lex",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Conferma utente fonte esterna",
+            invariante_violato="Dato assente in archivio locale",
+            ipotesi_causale_unica="Soglia tecnica da fonte confermata",
+            azione_correttiva_singola="Applicare la soglia 1689",
+            esperimento_di_verifica_pratica="Verifica EUR-Lex",
+            risposta_finale_discorsiva="Secondo la fonte confermata EUR-Lex il regolamento 1689 fissa la soglia tecnica.",
+        )
+
+    esito_stadio1 = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la soglia tecnica del regolamento 1689?",
+        dominio="normativo",
+        cercatore_esterno_fn=lambda _q: [
+            ("Blog Tecnico", "Commento su https://blog-generico.example.com/1689 regolamento 1689 soglia tecnica."),
+            ("EUR-Lex", "Fonte ufficiale https://eur-lex.europa.eu/eli/reg/2024/1689 regolamento 1689 soglia tecnica."),
+        ],
+        llm_fn=finto_llm_2stadi,
+        richiedi_conferma_esterna=True,
+    )
+    assert esito_stadio1["semaforo"] == "ROJO"
+    assert esito_stadio1["stato_conferma_esterna"] == "IN_ATTESA_CONFERMA"
+    assert chiamate_ingest["n"] == 0
+    candidate = esito_stadio1["fonti_esterne_candidate"]
+    assert len(candidate) == 2
+    assert candidate[0]["tier"] == "FONTE_PRIMARIA"
+    assert candidate[1]["tier"] == "WEB_GENERICO"
+
+    esito_stadio2 = risolutore_artigiano.risolvi_da_artigiano(
+        "Qual e la soglia tecnica del regolamento 1689?",
+        dominio="normativo",
+        llm_fn=finto_llm_2stadi,
+        fonti_esterne_confermate=[candidate[0]],
+    )
+    assert esito_stadio2["ricerca_esterna_eseguita"] is True
+    assert esito_stadio2["stato_conferma_esterna"] == "CONFERMATA_UTENTE"
+    assert esito_stadio2["semaforo"] == "AMBAR"
+    assert "1689" in esito_stadio2["risposta_discorsiva"]
+
+
 
 
 

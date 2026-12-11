@@ -264,6 +264,23 @@ TIMEOUT_HTTP_LUNGO = 120
 TIMEOUT_OLLAMA_SECONDS = int(os.getenv("TIMEOUT_OLLAMA_SECONDS") or "180")
 TIMEOUT_OLLAMA_FALLBACK_SECONDS = int(os.getenv("TIMEOUT_OLLAMA_FALLBACK_SECONDS") or "120")
 
+_FONTI_PRIMARIE_DOMINI_DEFAULT = (
+    "eur-lex.europa.eu",
+    "normattiva.it",
+    "gazzettaufficiale.it",
+    "fondazioneoic.eu",
+    "agenziaentrate.gov.it",
+    "mise.gov.it",
+    "mimit.gov.it",
+    "iso.org",
+)
+_env_fonti_primarie = (os.getenv("BOTTEGA_FONTI_PRIMARIE_DOMINI") or "").strip()
+FONTI_PRIMARIE_DOMINI = frozenset(
+    d.strip().lower()
+    for d in (_env_fonti_primarie.split(",") if _env_fonti_primarie else _FONTI_PRIMARIE_DOMINI_DEFAULT)
+    if d.strip()
+)
+
 GERARCHIA_LIVELLI_THE = MappingProxyType({
     "config": 0,
     "logging_bottega": 0,

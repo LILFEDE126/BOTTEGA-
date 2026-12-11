@@ -2,8 +2,10 @@
 """Layer 3 (THE): Initializes the DB schema, seeds the engineering corpus + technical cases,
 and provides the multilingual cascading search connector (Handbook -> AI Web Search -> Direct Web)."""
 
+import datetime
 import re
-from typing import List, Optional, Set, Tuple
+import urllib.parse
+from typing import Dict, List, Optional, Set, Tuple
 import requests
 
 import config
@@ -790,6 +792,58 @@ def _cerca_tramite_wikipedia_api(query: str, query_compatta: str) -> List[Tuple[
         except (requests.exceptions.RequestException, ValueError, AttributeError) as err_wiki:
             log.warning("Ricerca Wikipedia per '%s' non riuscita: %s", query_candidata, err_wiki, extra={"code": "SEED_WIKI_002"})
     return trovati
+
+
+def classifica_tier_fonte_esterna(url: str, origine: str = "") -> str:
+    """Classifica una fonte esterna in FONTE_PRIMARIA (domini istituzionali in FONTI_PRIMARIE_DOMINI
+    o prontuario ufficiale certificato) oppure WEB_GENERICO."""
+    url_pulito = (url or "").strip()
+    if url_pulito:
+        try:
+            host = (urllib.parse.urlparse(url_pulito).hostname or "").strip().lower()
+        except ValueError:
+            host = ""
+        if host:
+            for dom in config.FONTI_PRIMARIE_DOMINI:
+                if host == dom or host.endswith(f".{dom}"):
+                    return "FONTE_PRIMARIA"
+    orig_low = (origine or "").strip().lower()
+    if any(
+        k in orig_low
+        for k in ("prontuario", "eur-lex", "normattiva", "gazzetta ufficiale", "agenzia delle entrate", "fondazione oic")
+    ):
+        return "FONTE_PRIMARIA"
+    return "WEB_GENERICO"
+
+
+def arricchisci_e_ordina_fonti_esterne(
+    blocchi: List[Tuple[str, str]],
+    motivo_selezione: str = "Copertura dato mancante su Semaforo ROJO",
+) -> List[Dict[str, str]]:
+    """Arricchisce i blocchi esterni con url, data_rilevazione UTC, tier e motivo_selezione,
+    ordinando sempre FONTE_PRIMARIA prima di WEB_GENERICO."""
+    data_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    arricchite: List[Dict[str, str]] = []
+    for titolo, testo in blocchi:
+        tit_str = str(titolo or "").strip()
+        txt_str = str(testo or "").strip()
+        m_url = re.search(r"https?://[^\s)\"'>]+", f"{tit_str} {txt_str}")
+        url_trovato = m_url.group(0).rstrip(".,;") if m_url else ""
+        if not url_trovato and tit_str.startswith("API Wikipedia:"):
+            voce = tit_str.split(":", 1)[1].strip().replace(" ", "_")
+            url_trovato = f"https://it.wikipedia.org/wiki/{urllib.parse.quote(voce)}"
+        tier = classifica_tier_fonte_esterna(url_trovato, tit_str)
+        arricchite.append({
+            "titolo": tit_str,
+            "url": url_trovato,
+            "data_rilevazione": data_utc,
+            "tier": tier,
+            "motivo_selezione": motivo_selezione,
+            "anteprima": tronca_senza_spezzare_parola(txt_str, 220),
+            "testo": txt_str,
+        })
+    arricchite.sort(key=lambda item: (0 if item["tier"] == "FONTE_PRIMARIA" else 1))
+    return arricchite
 
 
 def cerca_nel_prontuario_esterno(
