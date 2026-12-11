@@ -3476,6 +3476,70 @@ def test_recupero_tabellare_codice_corto_e_calcolo_e2e15():
     store_pgvector.svuota_sessione_ram(sid)
 
 
+def test_e2e_live_confronto_affiancato_llm_nudo_vs_bottega():
+    import pathlib
+    import tempfile
+    from benchmarks import valuta_e2e_reale
+
+    radice = pathlib.Path(config.__file__).resolve().parent
+    percorso_ds = radice / "benchmarks" / "dataset_e2e_comparativo.json"
+
+    chiamate = {"nudo": 0, "bottega": 0}
+
+    def finto_llm_live(_sys_p, usr_p, schema):
+        if schema is valuta_e2e_reale.RispostaNudaLive:
+            chiamate["nudo"] += 1
+            if "compressore Z9" in usr_p:
+                return schema(risposta="Il compressore Z9 emette 72 dB.")
+            return schema(risposta="Il valore richiesto e' 12,5 bar.")
+        chiamate["bottega"] += 1
+        if schema is risolutore_artigiano.PianoRicercaArtigiano:
+            return schema(
+                fatti_accertati_nel_problema=["Dato non trovato nei documenti"],
+                dato_esatto_mancante="Livello acustico",
+                query_chirurgica_esterna="livello acustico compressore Z9",
+                ispezione_preliminare_sul_campo="Verificare scheda tecnica",
+            )
+        return schema(
+            principio_guida_unico="Pressione massima da scheda tecnica",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Scheda tecnica valvola",
+            invariante_violato="Nessuno",
+            ipotesi_causale_unica="Valore 12,5 bar",
+            azione_correttiva_singola="Rispettare 12,5 bar",
+            esperimento_di_verifica_pratica="Manometro",
+            risposta_finale_discorsiva="La pressione massima di esercizio e' 12,5 bar.",
+        )
+
+    report = valuta_e2e_reale.esegui_benchmark_e2e_live(
+        percorso_ds,
+        max_cases=5,
+        provider="mock_offline",
+        llm_fn_override=finto_llm_live,
+    )
+    assert report["modalita"] == "live"
+    assert report["casi_eseguiti"] == 5
+    assert chiamate["nudo"] == 5
+    assert chiamate["bottega"] >= 1
+    assert "LLM_NUDO" in report and "LLM_CON_BOTTEGA" in report
+    assert "tasso_correttezza_pct" in report["LLM_NUDO"]
+    assert "tasso_correttezza_pct" in report["LLM_CON_BOTTEGA"]
+    assert report["LLM_CON_BOTTEGA"]["astensioni_corrette"] >= 1
+
+    tabella = valuta_e2e_reale.formatta_tabella_comparativa(report)
+    assert "[MODALITA LIVE REALE — CONFRONTO AFFIANCATO LLM_NUDO VS LLM_CON_BOTTEGA]" in tabella
+    assert "errori_numerici_rilevati_o_bloccati" in tabella
+
+    with pytest.raises(ValueError):
+        valuta_e2e_reale._salva_report_esterno_sicuro(radice / "illegale.json", report)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        out_esterno = pathlib.Path(tmp_dir) / "report_live_test.json"
+        valuta_e2e_reale._salva_report_esterno_sicuro(out_esterno, report)
+        assert out_esterno.exists()
+
+
+
 
 
 
