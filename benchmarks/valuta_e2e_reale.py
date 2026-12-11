@@ -266,10 +266,11 @@ def esegui_benchmark_e2e_live(
 
 
 def formatta_tabella_comparativa(report: Dict[str, Any]) -> str:
-    """Formatta la tabella comparativa affiancata LLM_NUDO vs LLM_CON_BOTTEGA."""
+    """Formatta la tabella comparativa affiancata LLM_NUDO vs LLM_CON_BOTTEGA con etichetta esplicita dry-run."""
     nudo = report["LLM_NUDO"]
     bot = report["LLM_CON_BOTTEGA"]
     righe = [
+        "[MODALITA DRY-RUN OFFLINE SIMULATA — BASELINE STRAWMAN SINTETICA, NON METRICA LLM LIVE]",
         f"Benchmark E2E Comparativo: {report['nome_benchmark']} v{report['versione']} ({report['casi_totali']} casi)",
         "",
         "| Metrica | LLM_NUDO | LLM_CON_BOTTEGA |",

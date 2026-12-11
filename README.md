@@ -48,6 +48,8 @@ python benchmarks/valuta_e2e_reale.py --dry-run
 # python benchmarks/valuta_e2e_reale.py --live --max-cases 5 --provider openai_compat
 ```
 
+> **Nota trasparenza benchmark E2E (`--dry-run` vs `--live`):** `--dry-run` esegue una verifica deterministica offline della pipeline su una baseline strawman sintetica (non costituisce una metrica LLM live); le metriche comparative reali su modelli neurali provengono esclusivamente dall'esecuzione `--live`.
+
 ### Formal Guarantees & Boundaries
 
 | Proprietà verificata | Ipotesi richieste | Perimetro | Test | Casi esclusi |
