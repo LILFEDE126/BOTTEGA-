@@ -11,6 +11,8 @@ import logging
 import re
 import socket
 import struct
+import threading
+import time
 import urllib.error
 import urllib.request
 import zlib
@@ -87,9 +89,92 @@ def e_postgres_locale_attivo() -> bool:
             return False
     return not _POSTGRES_OFFLINE
 
-_ARCHIVIO_MEMORIA_RAM: List[Dict[str, Any]] = []
-_CACHE_BLOCCHI_DOCUMENTO: Dict[str, List[Tuple[str, str]]] = {}
-_CACHE_AUDIT_PAGINE_PDF: Dict[str, List[Tuple[int, str]]] = {}
+_LOCK_SESSIONI_RAM = threading.RLock()
+_SESSIONI_ARCHIVIO_RAM: Dict[str, List[Dict[str, Any]]] = {"default": []}
+_SESSIONI_CACHE_BLOCCHI: Dict[str, Dict[str, List[Tuple[str, str]]]] = {"default": {}}
+_SESSIONI_CACHE_AUDIT: Dict[str, Dict[str, List[Tuple[int, str]]]] = {"default": {}}
+_SESSIONI_LAST_SEEN_RAM: Dict[str, float] = {"default": time.monotonic()}
+
+_ARCHIVIO_MEMORIA_RAM: List[Dict[str, Any]] = _SESSIONI_ARCHIVIO_RAM["default"]
+_CACHE_BLOCCHI_DOCUMENTO: Dict[str, List[Tuple[str, str]]] = _SESSIONI_CACHE_BLOCCHI["default"]
+_CACHE_AUDIT_PAGINE_PDF: Dict[str, List[Tuple[int, str]]] = _SESSIONI_CACHE_AUDIT["default"]
+
+
+def _normalizza_session_id(session_id: Optional[str]) -> str:
+    """Normalizza l'identificativo di sessione RAM, ricadendo su 'default' se assente."""
+    sid = (session_id or "default").strip()
+    return sid if sid else "default"
+
+
+def ottieni_archivio_ram(session_id: str = "default") -> List[Dict[str, Any]]:
+    """Restituisce l'archivio frammenti RAM isolato per la sessione specificata aggiornando last_seen."""
+    sid = _normalizza_session_id(session_id)
+    with _LOCK_SESSIONI_RAM:
+        _SESSIONI_LAST_SEEN_RAM[sid] = time.monotonic()
+        if sid not in _SESSIONI_ARCHIVIO_RAM:
+            _SESSIONI_ARCHIVIO_RAM[sid] = []
+        return _SESSIONI_ARCHIVIO_RAM[sid]
+
+
+def ottieni_cache_blocchi_ram(session_id: str = "default") -> Dict[str, List[Tuple[str, str]]]:
+    """Restituisce la cache SHA-256 dei blocchi documento isolata per la sessione specificata."""
+    sid = _normalizza_session_id(session_id)
+    with _LOCK_SESSIONI_RAM:
+        _SESSIONI_LAST_SEEN_RAM[sid] = time.monotonic()
+        if sid not in _SESSIONI_CACHE_BLOCCHI:
+            _SESSIONI_CACHE_BLOCCHI[sid] = {}
+        return _SESSIONI_CACHE_BLOCCHI[sid]
+
+
+def ottieni_cache_audit_ram(session_id: str = "default") -> Dict[str, List[Tuple[int, str]]]:
+    """Restituisce la cache SHA-256 delle pagine audit 4C isolata per la sessione specificata."""
+    sid = _normalizza_session_id(session_id)
+    with _LOCK_SESSIONI_RAM:
+        _SESSIONI_LAST_SEEN_RAM[sid] = time.monotonic()
+        if sid not in _SESSIONI_CACHE_AUDIT:
+            _SESSIONI_CACHE_AUDIT[sid] = {}
+        return _SESSIONI_CACHE_AUDIT[sid]
+
+
+def svuota_sessione_ram(session_id: str = "default") -> None:
+    """Svuota esclusivamente le strutture RAM (archivio, cache blocchi, cache audit) della sessione indicata."""
+    sid = _normalizza_session_id(session_id)
+    with _LOCK_SESSIONI_RAM:
+        if sid == "default":
+            _SESSIONI_ARCHIVIO_RAM["default"].clear()
+            _SESSIONI_CACHE_BLOCCHI["default"].clear()
+            _SESSIONI_CACHE_AUDIT["default"].clear()
+            _SESSIONI_LAST_SEEN_RAM["default"] = time.monotonic()
+        else:
+            if sid in _SESSIONI_ARCHIVIO_RAM:
+                _SESSIONI_ARCHIVIO_RAM[sid].clear()
+            if sid in _SESSIONI_CACHE_BLOCCHI:
+                _SESSIONI_CACHE_BLOCCHI[sid].clear()
+            if sid in _SESSIONI_CACHE_AUDIT:
+                _SESSIONI_CACHE_AUDIT[sid].clear()
+            _SESSIONI_LAST_SEEN_RAM.pop(sid, None)
+
+
+def pulisci_sessioni_scadute_ram(
+    ttl_secondi: int = 1800,
+    ora_corrente: Optional[float] = None,
+) -> int:
+    """Rimuove dalla RAM tutte le sessioni non-default inattive oltre ttl_secondi."""
+    ora = time.monotonic() if ora_corrente is None else float(ora_corrente)
+    rimosse = 0
+    with _LOCK_SESSIONI_RAM:
+        scadute = [
+            sid
+            for sid, ts in list(_SESSIONI_LAST_SEEN_RAM.items())
+            if sid != "default" and (ora - ts) > ttl_secondi
+        ]
+        for sid in scadute:
+            _SESSIONI_ARCHIVIO_RAM.pop(sid, None)
+            _SESSIONI_CACHE_BLOCCHI.pop(sid, None)
+            _SESSIONI_CACHE_AUDIT.pop(sid, None)
+            _SESSIONI_LAST_SEEN_RAM.pop(sid, None)
+            rimosse += 1
+    return rimosse
 
 TERMINI_ECONOMICI_AFFINI = frozenset({
     "costi",
@@ -944,15 +1029,17 @@ def _raggruppa_intervalli_mancanti(mancanti: List[int], max_blocco: int = 30) ->
 def estrai_pagine_complete_per_audit_tabellare(
     contenuto_bytes: bytes,
     consenti_ocr_cloud: bool = False,
+    session_id: str = "default",
 ) -> List[Tuple[int, str]]:
     """Estrae tutte le pagine 1..N di un PDF senza alcun filtro slide per l'audit 4C, con cache deterministica
-    SHA-256 (_CACHE_AUDIT_PAGINE_PDF) e OCR cloud esclusivamente dietro consenso esplicito opt-in."""
+    SHA-256 isolata per session_id e OCR cloud esclusivamente dietro consenso esplicito opt-in."""
     if not contenuto_bytes or len(contenuto_bytes) > 20 * 1024 * 1024:
         return []
 
+    cache_audit = ottieni_cache_audit_ram(session_id)
     sha_audit = hashlib.sha256(contenuto_bytes).hexdigest()
-    if sha_audit in _CACHE_AUDIT_PAGINE_PDF:
-        return list(_CACHE_AUDIT_PAGINE_PDF[sha_audit])
+    if sha_audit in cache_audit:
+        return list(cache_audit[sha_audit])
 
     chiave_primaria = risolvi_chiave_api(provider="gemini") if consenti_ocr_cloud else ""
     chiavi_ocr = [chiave_primaria] if (consenti_ocr_cloud and chiave_primaria and chiave_primaria.strip()) else []
@@ -1120,7 +1207,7 @@ def estrai_pagine_complete_per_audit_tabellare(
 
                 pagine_risultato.append((num_p, testo_finale_p))
             if pagine_risultato:
-                _CACHE_AUDIT_PAGINE_PDF[sha_audit] = list(pagine_risultato)
+                cache_audit[sha_audit] = list(pagine_risultato)
             return pagine_risultato
         except (RuntimeError, ValueError, OSError, TypeError, AttributeError):
             pagine_risultato = []
@@ -1143,16 +1230,25 @@ def estrai_pagine_complete_per_audit_tabellare(
     if (not pagine_risultato or tot_w < 100) and consenti_ocr_cloud:
         pagine_ocr = _estrai_testo_ocr_da_pdf_scansionato(contenuto_bytes)
         if pagine_ocr:
-            _CACHE_AUDIT_PAGINE_PDF[sha_audit] = list(pagine_ocr)
+            cache_audit[sha_audit] = list(pagine_ocr)
             return pagine_ocr
     if pagine_risultato:
-        _CACHE_AUDIT_PAGINE_PDF[sha_audit] = list(pagine_risultato)
+        cache_audit[sha_audit] = list(pagine_risultato)
     return pagine_risultato
 
 
-def estrai_testo_da_pdf(contenuto_bytes: bytes, consenti_ocr_cloud: bool = False) -> str:
+def estrai_testo_da_pdf(
+    contenuto_bytes: bytes,
+    consenti_ocr_cloud: bool = False,
+    session_id: str = "default",
+) -> str:
     """Estrae l'intero testo da un PDF con OCR cloud esclusivamente dietro consenso esplicito opt-in."""
-    blocchi = estrai_blocchi_documento("documento.pdf", contenuto_bytes, consenti_ocr_cloud=consenti_ocr_cloud)
+    blocchi = estrai_blocchi_documento(
+        "documento.pdf",
+        contenuto_bytes,
+        consenti_ocr_cloud=consenti_ocr_cloud,
+        session_id=session_id,
+    )
     return "\n\n".join(f"### [{sez}]\n{txt}" for sez, txt in blocchi if txt and txt.strip())
 
 
@@ -1160,19 +1256,21 @@ def estrai_blocchi_documento(
     nome_file: str,
     contenuto_bytes: bytes,
     consenti_ocr_cloud: bool = False,
+    session_id: str = "default",
 ) -> List[Tuple[str, str]]:
     """Extracts structured (section, text) tuples from PDF files (.pdf) or plain-text files (.txt, .md, .csv, .py),
-    using fast native C++ pypdfium2 when available and caching results by SHA-256 without silent cloud OCR uploads."""
+    using fast native C++ pypdfium2 when available and caching results by SHA-256 per session_id."""
     if not contenuto_bytes:
         return []
 
+    cache_blocchi = ottieni_cache_blocchi_ram(session_id)
     usa_estrattore_reale = PdfReader is _PDF_READER_ORIGINALE
     chiave_cache = ""
     if usa_estrattore_reale:
         sha_raw = hashlib.sha256(contenuto_bytes).hexdigest()
         chiave_cache = f"{nome_file.strip().lower()}:{sha_raw}"
-        if chiave_cache in _CACHE_BLOCCHI_DOCUMENTO:
-            return list(_CACHE_BLOCCHI_DOCUMENTO[chiave_cache])
+        if chiave_cache in cache_blocchi:
+            return list(cache_blocchi[chiave_cache])
 
     if nome_file.strip().lower().endswith(".pdf"):
         blocchi_pdf: List[Tuple[str, str]] = []
@@ -1243,7 +1341,7 @@ def estrai_blocchi_documento(
         blocchi_pdf = _elabora_pagine_pdf(pagine_raw)
 
         if usa_estrattore_reale and chiave_cache and blocchi_pdf:
-            _CACHE_BLOCCHI_DOCUMENTO[chiave_cache] = list(blocchi_pdf)
+            cache_blocchi[chiave_cache] = list(blocchi_pdf)
         return blocchi_pdf
 
     testo_doc = contenuto_bytes.decode("utf-8", errors="replace")
@@ -1254,7 +1352,7 @@ def estrai_blocchi_documento(
         risultato_txt = [(f"Paragraph {i}", p) for i, p in enumerate(paragrafi, start=1)]
 
     if usa_estrattore_reale and chiave_cache:
-        _CACHE_BLOCCHI_DOCUMENTO[chiave_cache] = list(risultato_txt)
+        cache_blocchi[chiave_cache] = list(risultato_txt)
     return risultato_txt
 
 
@@ -1337,26 +1435,74 @@ def inizializza_schema() -> None:
 
     CREATE TABLE IF NOT EXISTS memoria_bottega (
         id SERIAL PRIMARY KEY,
+        tenant_id TEXT NOT NULL DEFAULT 'default',
         dominio TEXT NOT NULL,
         titolo TEXT NOT NULL,
         sezione TEXT NOT NULL,
         testo_ancorato TEXT NOT NULL,
-        hash_text CHAR(64) UNIQUE NOT NULL,
+        hash_text CHAR(64) NOT NULL,
         embedding vector({EMBED_DIM}) NOT NULL,
         tsv_it tsvector GENERATED ALWAYS AS (to_tsvector('italian', testo_ancorato)) STORED,
         tsv_simple tsvector GENERATED ALWAYS AS (to_tsvector('simple', testo_ancorato)) STORED,
-        creato_il TIMESTAMPTZ DEFAULT NOW()
+        creato_il TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (tenant_id, hash_text)
     );
 
+    ALTER TABLE memoria_bottega ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'default';
+
+    DO $$
+    DECLARE
+        vincolo_vecchio TEXT;
+    BEGIN
+        SELECT c.conname INTO vincolo_vecchio
+        FROM pg_constraint c
+        WHERE c.conrelid = 'memoria_bottega'::regclass
+          AND c.contype = 'u'
+          AND array_length(c.conkey, 1) = 1
+        LIMIT 1;
+        IF vincolo_vecchio IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE memoria_bottega DROP CONSTRAINT %I', vincolo_vecchio);
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = 'memoria_bottega'::regclass
+              AND contype = 'u'
+              AND array_length(conkey, 1) = 2
+        ) THEN
+            ALTER TABLE memoria_bottega ADD CONSTRAINT uq_memoria_bottega_tenant_hash UNIQUE (tenant_id, hash_text);
+        END IF;
+    END $$;
+
+    CREATE INDEX IF NOT EXISTS ix_mem_tenant_dominio ON memoria_bottega (tenant_id, dominio);
     CREATE INDEX IF NOT EXISTS ix_mem_fts_it ON memoria_bottega USING gin (tsv_it);
     CREATE INDEX IF NOT EXISTS ix_mem_fts_simple ON memoria_bottega USING gin (tsv_simple);
     CREATE INDEX IF NOT EXISTS ix_mem_hnsw ON memoria_bottega USING hnsw (embedding vector_cosine_ops);
 
     CREATE TABLE IF NOT EXISTS dominio_centroidi (
-        dominio TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        dominio TEXT NOT NULL,
         embedding vector({EMBED_DIM}) NOT NULL,
-        n_frammenti INT NOT NULL
+        n_frammenti INT NOT NULL,
+        PRIMARY KEY (tenant_id, dominio)
     );
+
+    ALTER TABLE dominio_centroidi ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'default';
+
+    DO $$
+    DECLARE
+        pk_vecchia TEXT;
+    BEGIN
+        SELECT c.conname INTO pk_vecchia
+        FROM pg_constraint c
+        WHERE c.conrelid = 'dominio_centroidi'::regclass
+          AND c.contype = 'p'
+          AND array_length(c.conkey, 1) = 1
+        LIMIT 1;
+        IF pk_vecchia IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE dominio_centroidi DROP CONSTRAINT %I', pk_vecchia);
+            ALTER TABLE dominio_centroidi ADD PRIMARY KEY (tenant_id, dominio);
+        END IF;
+    END $$;
     """
     try:
         with connessione_db(registra_vettore=False) as conn:
@@ -1369,10 +1515,18 @@ def inizializza_schema() -> None:
         raise
 
 
-def incasella_e_salva(dominio: str, titolo: str, blocchi: List[Tuple[str, str]]) -> int:
+def incasella_e_salva(
+    dominio: str,
+    titolo: str,
+    blocchi: List[Tuple[str, str]],
+    tenant_id: str = "default",
+    session_id: str = "default",
+) -> int:
     """Deduplicates blocks via content-based SHA-256, computes embeddings outside the lock and updates
-    PostgreSQL or the in-memory session archive when running on cloud without local PostgreSQL."""
+    PostgreSQL (isolated by tenant_id) or the in-memory session archive (isolated by session_id)."""
     global _POSTGRES_OFFLINE
+    tid = _normalizza_session_id(tenant_id)
+    archivio_ram = ottieni_archivio_ram(session_id)
     righe_grezze: List[Tuple[str, str, str, str]] = []
     hash_visti_batch = set()
     for sezione, contenuto in blocchi:
@@ -1391,17 +1545,17 @@ def incasella_e_salva(dominio: str, titolo: str, blocchi: List[Tuple[str, str]])
     righe = list(righe_grezze)
     vettori = calcola_embedding([r[1] for r in righe])
     valori = [
-        (dominio, titolo, righe[i][0], righe[i][1], righe[i][2], str(vettori[i]))
+        (tid, dominio, titolo, righe[i][0], righe[i][1], righe[i][2], str(vettori[i]))
         for i in range(len(righe))
     ]
 
     with SEGRETARIO_THE.sezione_sacra(dominio, fabbisogno_massimo=1):
-        hash_esistenti = {item["hash_text"] for item in _ARCHIVIO_MEMORIA_RAM}
+        hash_esistenti = {item["hash_text"] for item in archivio_ram}
         inseriti_ram = 0
         for i in range(len(righe)):
             if righe[i][2] not in hash_esistenti:
-                _ARCHIVIO_MEMORIA_RAM.append({
-                    "id": len(_ARCHIVIO_MEMORIA_RAM) + 1,
+                archivio_ram.append({
+                    "id": len(archivio_ram) + 1,
                     "dominio": dominio,
                     "titolo": titolo,
                     "sezione": righe[i][0],
@@ -1425,27 +1579,33 @@ def incasella_e_salva(dominio: str, titolo: str, blocchi: List[Tuple[str, str]])
         try:
             with connessione_db(registra_vettore=True) as conn:
                 with conn.cursor() as cur:
-                    cur.execute("SELECT COUNT(*) FROM memoria_bottega WHERE dominio = %s", (dominio,))
+                    cur.execute(
+                        "SELECT COUNT(*) FROM memoria_bottega WHERE tenant_id = %s AND dominio = %s",
+                        (tid, dominio),
+                    )
                     prima = int(cur.fetchone()[0])
 
                     execute_values(
                         cur,
                         """
-                        INSERT INTO memoria_bottega (dominio, titolo, sezione, testo_ancorato, hash_text, embedding)
+                        INSERT INTO memoria_bottega (tenant_id, dominio, titolo, sezione, testo_ancorato, hash_text, embedding)
                         VALUES %s
-                        ON CONFLICT (hash_text) DO NOTHING
+                        ON CONFLICT (tenant_id, hash_text) DO NOTHING
                         """,
                         valori,
-                        template="(%s, %s, %s, %s, %s, %s::vector)",
+                        template="(%s, %s, %s, %s, %s, %s, %s::vector)",
                     )
 
-                    cur.execute("SELECT COUNT(*) FROM memoria_bottega WHERE dominio = %s", (dominio,))
+                    cur.execute(
+                        "SELECT COUNT(*) FROM memoria_bottega WHERE tenant_id = %s AND dominio = %s",
+                        (tid, dominio),
+                    )
                     dopo = int(cur.fetchone()[0])
                     inseriti = dopo - prima
 
                     cur.execute(
-                        "SELECT AVG(embedding)::text, COUNT(*) FROM memoria_bottega WHERE dominio = %s",
-                        (dominio,),
+                        "SELECT AVG(embedding)::text, COUNT(*) FROM memoria_bottega WHERE tenant_id = %s AND dominio = %s",
+                        (tid, dominio),
                     )
                     row = cur.fetchone()
                     if row and row[0]:
@@ -1453,13 +1613,13 @@ def incasella_e_salva(dominio: str, titolo: str, blocchi: List[Tuple[str, str]])
                         centro_str = str(normalizza_l2(raw_vals))
                         cur.execute(
                             """
-                            INSERT INTO dominio_centroidi (dominio, embedding, n_frammenti)
-                            VALUES (%s, %s::vector, %s)
-                            ON CONFLICT (dominio) DO UPDATE
+                            INSERT INTO dominio_centroidi (tenant_id, dominio, embedding, n_frammenti)
+                            VALUES (%s, %s, %s::vector, %s)
+                            ON CONFLICT (tenant_id, dominio) DO UPDATE
                             SET embedding = EXCLUDED.embedding,
                                 n_frammenti = EXCLUDED.n_frammenti
                             """,
-                            (dominio, centro_str, int(row[1])),
+                            (tid, dominio, centro_str, int(row[1])),
                         )
         except psycopg2.Error:
             if psycopg2.connect is _PSYCOPG2_CONNECT_ORIGINALE:
@@ -1490,18 +1650,23 @@ def _e_frammento_documento_utente(item: Dict[str, Any]) -> bool:
     return not tit.startswith(("Ricerca:", "API Wikipedia", "Prontuario"))
 
 
-def _filtra_candidati_archivio_ram(dominio: str, parole_chiave: List[str]) -> List[Dict[str, Any]]:
-    """Seleziona i frammenti candidati preservando sempre i documenti caricati dall'utente indipendentemente dal dominio."""
-    if any(_e_frammento_documento_utente(item) for item in _ARCHIVIO_MEMORIA_RAM):
-        return list(_ARCHIVIO_MEMORIA_RAM)
-    candidati_dominio = [item for item in _ARCHIVIO_MEMORIA_RAM if item["dominio"] == dominio]
+def _filtra_candidati_archivio_ram(
+    dominio: str,
+    parole_chiave: List[str],
+    session_id: str = "default",
+) -> List[Dict[str, Any]]:
+    """Seleziona i frammenti candidati dalla sessione RAM corrente preservando i documenti caricati dall'utente."""
+    archivio_ram = ottieni_archivio_ram(session_id)
+    if any(_e_frammento_documento_utente(item) for item in archivio_ram):
+        return list(archivio_ram)
+    candidati_dominio = [item for item in archivio_ram if item["dominio"] == dominio]
     ha_match_in_dominio = any(
         any(parola in item["testo"].lower() for parola in parole_chiave)
         for item in candidati_dominio
     )
     if candidati_dominio and (ha_match_in_dominio or not parole_chiave):
         return candidati_dominio
-    return list(_ARCHIVIO_MEMORIA_RAM)
+    return list(archivio_ram)
 
 
 def _calcola_centroide_candidati(candidati: List[Dict[str, Any]]) -> List[float]:
@@ -1777,16 +1942,18 @@ def _recupera_da_archivio_ram(
     q_vec: List[float],
     dominio: str,
     top_k: int = 3,
+    session_id: str = "default",
 ) -> Dict[str, Any]:
-    """Executes 3-way RRF + Guarded Semaphore (EWD472) over the in-memory session archive."""
-    if not _ARCHIVIO_MEMORIA_RAM:
+    """Executes 3-way RRF + Guarded Semaphore (EWD472) over the isolated in-memory session archive."""
+    archivio_ram = ottieni_archivio_ram(session_id)
+    if not archivio_ram:
         return {"semaforo": "ROJO", "s_max": 0.0, "s_dominio": 0.0, "frammenti": []}
 
     query_bassa = query.lower()
     ancore_richieste = [ancora.strip() for ancora in PATRON_CODICE_NORMATIVO.findall(query_bassa) if ancora.strip()]
     if ancore_richieste:
         presente_in_ram = all(
-            any(_ancora_normativa_presente(ancora, item["testo"]) for item in _ARCHIVIO_MEMORIA_RAM)
+            any(_ancora_normativa_presente(ancora, item["testo"]) for item in archivio_ram)
             for ancora in ancore_richieste
         )
         if not presente_in_ram:
@@ -1807,7 +1974,7 @@ def _recupera_da_archivio_ram(
     if not parole_chiave:
         parole_chiave = list(dict.fromkeys(token for token in token_estratti if len(token) >= 2))
 
-    candidati = _filtra_candidati_archivio_ram(dominio, parole_chiave)
+    candidati = _filtra_candidati_archivio_ram(dominio, parole_chiave, session_id=session_id)
     centroide = _calcola_centroide_candidati(candidati)
     s_dom = max(0.0, similitudine_coseno(q_vec, centroide))
 
@@ -1845,7 +2012,7 @@ def _recupera_da_archivio_ram(
             "raft consensus",
             "congestion window",
         )
-        frammenti_utente = [item for item in _ARCHIVIO_MEMORIA_RAM if _e_frammento_documento_utente(item)]
+        frammenti_utente = [item for item in archivio_ram if _e_frammento_documento_utente(item)]
         titoli_utente = {str(item.get("titolo", "")) for item in frammenti_utente}
         if (
             1 <= len(frammenti_utente) <= 15
@@ -1903,21 +2070,31 @@ def _recupera_da_archivio_ram(
     }
 
 
-def recupera_con_semaforo(query: str, dominio: str, top_k: int = 3) -> Dict[str, Any]:
-    """3-way hybrid retrieval (HNSW, FTS Italian, FTS Simple) with guaranteed connection closure
-    and automatic fallback to the in-memory session archive when PostgreSQL is unreachable."""
+def recupera_con_semaforo(
+    query: str,
+    dominio: str,
+    top_k: int = 3,
+    tenant_id: str = "default",
+    session_id: str = "default",
+) -> Dict[str, Any]:
+    """3-way hybrid retrieval (HNSW, FTS Italian, FTS Simple) isolated by tenant_id on PostgreSQL
+    with automatic fallback to the session_id-isolated RAM archive when PostgreSQL is unreachable."""
     global _POSTGRES_OFFLINE
+    tid = _normalizza_session_id(tenant_id)
     q_vec = calcola_embedding([query])[0]
     q_vec_str = str(q_vec)
 
     with SEGRETARIO_THE.sezione_sacra(dominio, fabbisogno_massimo=1):
         if psycopg2.connect is _PSYCOPG2_CONNECT_ORIGINALE and _POSTGRES_OFFLINE:
-            return _recupera_da_archivio_ram(query, q_vec, dominio, top_k=top_k)
+            return _recupera_da_archivio_ram(query, q_vec, dominio, top_k=top_k, session_id=session_id)
 
         try:
             with connessione_db(registra_vettore=True) as conn:
                 with conn.cursor() as cursore:
-                    cursore.execute("SELECT embedding::text FROM dominio_centroidi WHERE dominio = %s", (dominio,))
+                    cursore.execute(
+                        "SELECT embedding::text FROM dominio_centroidi WHERE tenant_id = %s AND dominio = %s",
+                        (tid, dominio),
+                    )
                     riga_centroide = cursore.fetchone()
                     if riga_centroide and riga_centroide[0]:
                         vettore_centroide = [float(valore_coord) for valore_coord in riga_centroide[0].strip("[]").split(",")]
@@ -1929,11 +2106,11 @@ def recupera_con_semaforo(query: str, dominio: str, top_k: int = 3) -> Dict[str,
                         """
                         SELECT id, titolo, sezione, testo_ancorato, 1 - (embedding <=> %s::vector) AS sim
                         FROM memoria_bottega
-                        WHERE dominio = %s
+                        WHERE tenant_id = %s AND dominio = %s
                         ORDER BY embedding <=> %s::vector ASC
                         LIMIT %s
                         """,
-                        (q_vec_str, dominio, q_vec_str, MAX_CANDIDATI_RRF_ARCHIVIO),
+                        (q_vec_str, tid, dominio, q_vec_str, MAX_CANDIDATI_RRF_ARCHIVIO),
                     )
                     lista_vett = [
                         {"id": riga[0], "titolo": riga[1], "sezione": riga[2], "testo": riga[3], "similitudine": float(riga[4])}
@@ -1944,11 +2121,11 @@ def recupera_con_semaforo(query: str, dominio: str, top_k: int = 3) -> Dict[str,
                         """
                         SELECT id, titolo, sezione, testo_ancorato, 1 - (embedding <=> %s::vector) AS sim
                         FROM memoria_bottega
-                        WHERE dominio = %s AND tsv_it @@ plainto_tsquery('italian', %s)
+                        WHERE tenant_id = %s AND dominio = %s AND tsv_it @@ plainto_tsquery('italian', %s)
                         ORDER BY ts_rank(tsv_it, plainto_tsquery('italian', %s)) DESC
                         LIMIT %s
                         """,
-                        (q_vec_str, dominio, query, query, MAX_CANDIDATI_RRF_ARCHIVIO),
+                        (q_vec_str, tid, dominio, query, query, MAX_CANDIDATI_RRF_ARCHIVIO),
                     )
                     lista_it = [
                         {"id": riga[0], "titolo": riga[1], "sezione": riga[2], "testo": riga[3], "similitudine": float(riga[4])}
@@ -1959,11 +2136,11 @@ def recupera_con_semaforo(query: str, dominio: str, top_k: int = 3) -> Dict[str,
                         """
                         SELECT id, titolo, sezione, testo_ancorato, 1 - (embedding <=> %s::vector) AS sim
                         FROM memoria_bottega
-                        WHERE dominio = %s AND tsv_simple @@ plainto_tsquery('simple', %s)
+                        WHERE tenant_id = %s AND dominio = %s AND tsv_simple @@ plainto_tsquery('simple', %s)
                         ORDER BY ts_rank(tsv_simple, plainto_tsquery('simple', %s)) DESC
                         LIMIT %s
                         """,
-                        (q_vec_str, dominio, query, query, MAX_CANDIDATI_RRF_ARCHIVIO),
+                        (q_vec_str, tid, dominio, query, query, MAX_CANDIDATI_RRF_ARCHIVIO),
                     )
                     lista_simple = [
                         {"id": riga[0], "titolo": riga[1], "sezione": riga[2], "testo": riga[3], "similitudine": float(riga[4])}
@@ -1972,11 +2149,11 @@ def recupera_con_semaforo(query: str, dominio: str, top_k: int = 3) -> Dict[str,
         except psycopg2.Error:
             if psycopg2.connect is _PSYCOPG2_CONNECT_ORIGINALE:
                 _POSTGRES_OFFLINE = True
-            return _recupera_da_archivio_ram(query, q_vec, dominio, top_k=top_k)
+            return _recupera_da_archivio_ram(query, q_vec, dominio, top_k=top_k, session_id=session_id)
 
     ordinati = fondi_rrf(lista_vett, lista_it, lista_simple, top_k=top_k)
-    if not ordinati and _ARCHIVIO_MEMORIA_RAM:
-        return _recupera_da_archivio_ram(query, q_vec, dominio, top_k=top_k)
+    if not ordinati and ottieni_archivio_ram(session_id):
+        return _recupera_da_archivio_ram(query, q_vec, dominio, top_k=top_k, session_id=session_id)
 
     ha_match = bool(lista_it or lista_simple)
     colore, s_max = valuta_semaforo(ordinati, s_dominio=s_dom, ha_match_lessicale=ha_match)

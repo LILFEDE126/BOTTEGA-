@@ -2585,6 +2585,158 @@ def test_nessuna_esfiltrazione_cloud_su_ollama_timeout_o_pdf_povero_numeri(monke
     assert any("Verbale di assemblea" in testo for _, testo in blocchi_testo)
 
 
+def test_isolamento_concorrente_ram_session_id_e_ttl_wipe(monkeypatch):
+    import time as std_time
+
+    def finto_conn(**kwargs):
+        raise store_pgvector.psycopg2.OperationalError("PostgreSQL locale non attivo")
+
+    monkeypatch.setattr(store_pgvector.psycopg2, "connect", finto_conn)
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(store_pgvector, "_SONDA_POSTGRES_ESEGUITA", True)
+
+    sid_a = "sess_A_test_iso"
+    sid_b = "sess_B_test_iso"
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_a)
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
+
+    store_pgvector.incasella_e_salva(
+        "finanza", "doc_A.txt", [("Sez 1", "Capitale sess A pari a 12345 EUR")], session_id=sid_a
+    )
+    store_pgvector.incasella_e_salva(
+        "finanza", "doc_B.txt", [("Sez 1", "Capitale sess B pari a 99999 EUR")], session_id=sid_b
+    )
+    store_pgvector.ottieni_cache_blocchi_ram(sid_a)["doc_a:sha1"] = [("P1", "Testo A")]
+    store_pgvector.ottieni_cache_blocchi_ram(sid_b)["doc_b:sha2"] = [("P1", "Testo B")]
+    store_pgvector.ottieni_cache_audit_ram(sid_a)["sha_audit_a"] = [(1, "Audit A")]
+    store_pgvector.ottieni_cache_audit_ram(sid_b)["sha_audit_b"] = [(1, "Audit B")]
+    risolutore_artigiano._scrivi_file_vault("wiki/sources/a.md", "# A", session_id=sid_a)
+    risolutore_artigiano._scrivi_file_vault("wiki/sources/b.md", "# B", session_id=sid_b)
+    risolutore_artigiano.imposta_pagine_continua("finanza", ["Pag A2"], session_id=sid_a)
+    risolutore_artigiano.imposta_pagine_continua("finanza", ["Pag B2"], session_id=sid_b)
+    risolutore_artigiano._ottieni_indice_blocco_sessione(sid_a)["finanza"] = 8
+    risolutore_artigiano._ottieni_indice_blocco_sessione(sid_b)["finanza"] = 12
+
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
+
+    assert len(store_pgvector.ottieni_archivio_ram(sid_b)) == 0
+    assert len(store_pgvector.ottieni_cache_blocchi_ram(sid_b)) == 0
+    assert len(store_pgvector.ottieni_cache_audit_ram(sid_b)) == 0
+    assert risolutore_artigiano._leggi_file_vault("wiki/sources/b.md", session_id=sid_b) is None
+    assert risolutore_artigiano.ha_pagine_continua_in_sospeso("finanza", session_id=sid_b) is False
+
+    assert len(store_pgvector.ottieni_archivio_ram(sid_a)) == 1
+    assert "doc_a:sha1" in store_pgvector.ottieni_cache_blocchi_ram(sid_a)
+    assert "sha_audit_a" in store_pgvector.ottieni_cache_audit_ram(sid_a)
+    assert risolutore_artigiano._leggi_file_vault("wiki/sources/a.md", session_id=sid_a) == "# A"
+    assert risolutore_artigiano.ha_pagine_continua_in_sospeso("finanza", session_id=sid_a) is True
+    assert risolutore_artigiano._ottieni_indice_blocco_sessione(sid_a)["finanza"] == 8
+
+    risolutore_artigiano.svuota_tutte_strutture_sessione(sid_a)
+    assert len(store_pgvector.ottieni_archivio_ram(sid_a)) == 0
+    assert len(store_pgvector.ottieni_cache_blocchi_ram(sid_a)) == 0
+    assert len(store_pgvector.ottieni_cache_audit_ram(sid_a)) == 0
+    assert risolutore_artigiano._leggi_file_vault("wiki/sources/a.md", session_id=sid_a) is None
+    assert risolutore_artigiano.ha_pagine_continua_in_sospeso("finanza", session_id=sid_a) is False
+
+    sid_ttl = "sess_TTL_scaduta"
+    store_pgvector.ottieni_archivio_ram(sid_ttl).append({"id": 1, "testo": "Effimero"})
+    risolutore_artigiano._scrivi_file_vault("wiki/sources/ttl.md", "# TTL", session_id=sid_ttl)
+    rimosse = risolutore_artigiano.pulisci_sessioni_scadute_ram(
+        ttl_secondi=60,
+        ora_corrente=std_time.monotonic() + 3600.0,
+    )
+    assert rimosse >= 1
+    assert sid_ttl not in store_pgvector._SESSIONI_ARCHIVIO_RAM
+    assert "default" in store_pgvector._SESSIONI_ARCHIVIO_RAM
+
+
+def test_isolamento_multitenant_postgres_sql_ddl_idempotente_e_unique_composito(monkeypatch):
+    query_eseguite = []
+
+    class _FintoCursore:
+        def __init__(self):
+            self._ultimo_sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._ultimo_sql = str(sql)
+            query_eseguite.append((str(sql), params))
+
+        def fetchone(self):
+            if "AVG(embedding)" in self._ultimo_sql:
+                return ("[1.0, 0.0]", 1)
+            if "SELECT embedding::text FROM dominio_centroidi" in self._ultimo_sql:
+                return None
+            return (1,)
+
+        def fetchall(self):
+            return []
+
+    class _FintaConnessione:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _FintoCursore()
+
+        def close(self):
+            return None
+
+    def finto_execute_values(cur, sql, argslist, template=None):
+        query_eseguite.append((str(sql), list(argslist)))
+
+    monkeypatch.setattr(store_pgvector.psycopg2, "connect", lambda **kwargs: _FintaConnessione())
+    monkeypatch.setattr(store_pgvector, "register_vector", lambda conn: None)
+    monkeypatch.setattr(store_pgvector, "execute_values", finto_execute_values)
+
+    store_pgvector.inizializza_schema()
+    ddl_eseguito = query_eseguite[0][0]
+    assert "DO $$" in ddl_eseguito
+    assert "DROP CONSTRAINT" in ddl_eseguito
+    assert "UNIQUE (tenant_id, hash_text)" in ddl_eseguito
+    assert "PRIMARY KEY (tenant_id, dominio)" in ddl_eseguito
+    assert "ADD COLUMN IF NOT EXISTS tenant_id" in ddl_eseguito
+
+    query_eseguite.clear()
+    store_pgvector.incasella_e_salva(
+        "finanza",
+        "contratto.pdf",
+        [("Pag 1", "Importo 1000 EUR")],
+        tenant_id="tenant_alpha",
+        session_id="sess_pg_test",
+    )
+    sql_ingest = "\n".join(s for s, _ in query_eseguite)
+    assert "ON CONFLICT (tenant_id, hash_text) DO NOTHING" in sql_ingest
+    assert "ON CONFLICT (tenant_id, dominio) DO UPDATE" in sql_ingest
+
+    query_eseguite.clear()
+    store_pgvector.recupera_con_semaforo(
+        "Importo 1000 EUR",
+        "finanza",
+        top_k=3,
+        tenant_id="tenant_alpha",
+        session_id="sess_pg_test",
+    )
+    query_select_mem = [(s, p) for s, p in query_eseguite if "FROM memoria_bottega" in s]
+    assert len(query_select_mem) == 3
+    for sql_q, params_q in query_select_mem:
+        pos_where = sql_q.upper().find("WHERE TENANT_ID = %S")
+        pos_order = sql_q.upper().find("ORDER BY")
+        assert pos_where != -1 and pos_order != -1 and pos_where < pos_order
+        assert params_q is not None and "tenant_alpha" in params_q
+
+    risolutore_artigiano.svuota_tutte_strutture_sessione("sess_pg_test")
+
+
 
 
 

@@ -7,6 +7,7 @@ import importlib
 import re
 import tempfile
 import time
+import uuid
 from pathlib import Path
 import psycopg2
 import streamlit as st
@@ -24,7 +25,7 @@ import seed_bottega
 import cascata_strutturata
 import risolutore_artigiano
 
-_VERSIONE_MODULI_THE = "2026.11.16.v34"
+_VERSIONE_MODULI_THE = "2026.12.11.v35"
 INTERVALLO_STREAMING_UI_SECONDI = 0.01
 ALTEZZA_TEXTAREA_UI = 120
 ALTEZZA_CODICE_UI = 200
@@ -101,14 +102,22 @@ def _allinea_moduli_in_memoria() -> None:
                 )
 
 
+def _ottieni_session_id_ui() -> str:
+    """Restituisce l'identificativo univoco della sessione browser corrente (mai 'default')."""
+    sid = st.session_state.get("bottega_session_id")
+    if not sid or sid == "default":
+        sid = f"sess_{uuid.uuid4().hex}"
+        st.session_state["bottega_session_id"] = sid
+    return sid
+
+
 _allinea_moduli_in_memoria()
 
 if "sessione_web_effimera_attiva" not in st.session_state:
+    sid_nuova = _ottieni_session_id_ui()
     if not store_pgvector.e_postgres_locale_attivo():
-        store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
-        risolutore_artigiano.svuota_pagine_continua()
-        if hasattr(risolutore_artigiano, "svuota_vault_ram"):
-            risolutore_artigiano.svuota_vault_ram()
+        risolutore_artigiano.svuota_tutte_strutture_sessione(session_id=sid_nuova)
+        risolutore_artigiano.pulisci_sessioni_scadute_ram()
     st.session_state["documenti_archivio_sessione"] = {}
     st.session_state["bytes_documenti_sessione"] = {}
     st.session_state["llm_wiki_voci"] = []
@@ -287,11 +296,9 @@ def _stream_testo_parole(testo: str):
 
 
 def _conta_frammenti_ram_sicuro(titolo=None) -> int:
-    """Safely counts fragments in the RAM archive even if an older module instance is present."""
-    fn_conta = getattr(store_pgvector, "conta_frammenti_archivio_ram", None)
-    if callable(fn_conta):
-        return fn_conta(titolo)
-    archivio = getattr(store_pgvector, "_ARCHIVIO_MEMORIA_RAM", [])
+    """Safely counts fragments in the current browser session's isolated RAM archive."""
+    sid_ui = _ottieni_session_id_ui()
+    archivio = store_pgvector.ottieni_archivio_ram(sid_ui)
     if titolo is None:
         return len(archivio)
     return sum(1 for item in archivio if item.get("titolo") == titolo)
@@ -382,7 +389,10 @@ def _elabora_file_caricati(
             or ram_globale == 0
         ):
             try:
-                blocchi_doc = store_pgvector.estrai_blocchi_documento(singolo_file.name, raw_bytes)
+                sid_ui = _ottieni_session_id_ui()
+                blocchi_doc = store_pgvector.estrai_blocchi_documento(
+                    singolo_file.name, raw_bytes, session_id=sid_ui
+                )
                 n_ins = 0
                 if not blocchi_doc:
                     st.warning(f"No readable text found in '{singolo_file.name}'.")
@@ -395,7 +405,9 @@ def _elabora_file_caricati(
                             err_init,
                             extra={"code": "APP_INIT_001"},
                         )
-                    n_ins = store_pgvector.incasella_e_salva(dominio_scelto, singolo_file.name, blocchi_doc)
+                    n_ins = store_pgvector.incasella_e_salva(
+                        dominio_scelto, singolo_file.name, blocchi_doc, session_id=sid_ui
+                    )
                     ram_globale = _conta_frammenti_ram_sicuro()
                     try:
                         risolutore_artigiano.esegui_ingest_documento_in_wiki(
@@ -685,8 +697,7 @@ with st.sidebar:
             if st.button("Clear All Uploaded Documents"):
                 st.session_state["documenti_archivio_sessione"] = {}
                 st.session_state["bytes_documenti_sessione"] = {}
-                if hasattr(store_pgvector, "_ARCHIVIO_MEMORIA_RAM"):
-                    store_pgvector._ARCHIVIO_MEMORIA_RAM.clear()
+                risolutore_artigiano.svuota_tutte_strutture_sessione(session_id=_ottieni_session_id_ui())
                 st.rerun()
 
 archivio_centrale = st.session_state.get("documenti_archivio_sessione", {})
@@ -774,6 +785,7 @@ with tab_artigiano:
             e_continua = risolutore_artigiano.e_richiesta_continua(testo_input_effettivo)
             try:
                 with st.spinner("Evaluating Guarded Semaphore, RRF Retrieval and Write Barrier (Strato L · A · D)..."):
+                    sid_ui = _ottieni_session_id_ui()
                     if e_continua:
                         esito = risolutore_artigiano.risolvi_da_artigiano(
                             "continua",
@@ -781,6 +793,7 @@ with tab_artigiano:
                             cercatore_esterno_fn=cercatore_fn,
                             ipotesi_gia_escluse=lista_escluse,
                             llm_fn=llm_selezionato_fn,
+                            session_id=sid_ui,
                         )
                         testo_cont = esito.get("risposta_discorsiva", "")
                         parte_pulita = risolutore_artigiano.rimuovi_coda_audit_6_punti(testo_cont)
@@ -799,6 +812,7 @@ with tab_artigiano:
                             ipotesi_gia_escluse=lista_escluse,
                             llm_fn=llm_selezionato_fn,
                             max_caratteri_turno=4000,
+                            session_id=sid_ui,
                         )
                         st.session_state["esito_principale_originale"] = esito
                         st.session_state["ultimo_esito_artigiano"] = esito
@@ -894,12 +908,14 @@ with tab_wiki:
     st.subheader("📚 Second Brain Knowledge Vault (Obsidian & K. Pattern)")
     st.caption("Multi-file Markdown knowledge vault with bidirectional [[wikilinks]], live graph navigation, Marp presentations and 1-click Obsidian export.")
 
-    radice_vault = risolutore_artigiano.inizializza_vault_wiki()
-    n_sources = len(list((radice_vault / "wiki" / "sources").glob("*.md")))
-    n_concepts = len(list((radice_vault / "wiki" / "concepts").glob("*.md")))
-    n_entities = len(list((radice_vault / "wiki" / "entities").glob("*.md")))
-    n_synthesis = len(list((radice_vault / "wiki" / "synthesis").glob("*.md")))
-    n_presentations = len(list((radice_vault / "wiki" / "presentations").glob("*.md")))
+    sid_wiki = _ottieni_session_id_ui()
+    modalita_vault_ram = not store_pgvector.e_postgres_locale_attivo()
+    radice_vault = None if modalita_vault_ram else risolutore_artigiano.inizializza_vault_wiki()
+    n_sources = len(risolutore_artigiano._elenca_file_vault("wiki/sources", radice_vault=radice_vault, session_id=sid_wiki))
+    n_concepts = len(risolutore_artigiano._elenca_file_vault("wiki/concepts", radice_vault=radice_vault, session_id=sid_wiki))
+    n_entities = len(risolutore_artigiano._elenca_file_vault("wiki/entities", radice_vault=radice_vault, session_id=sid_wiki))
+    n_synthesis = len(risolutore_artigiano._elenca_file_vault("wiki/synthesis", radice_vault=radice_vault, session_id=sid_wiki))
+    n_presentations = len(risolutore_artigiano._elenca_file_vault("wiki/presentations", radice_vault=radice_vault, session_id=sid_wiki))
 
     m_v1, m_v2, m_v3, m_v4, m_v5 = st.columns(5)
     m_v1.metric("Sources", n_sources)
@@ -950,16 +966,19 @@ with tab_wiki:
 
     with b4:
         if st.button("🗑️ Reset Wiki Vault", key="btn_reset_vault"):
-            for sub in ("synthesis", "concepts", "entities", "sources", "presentations", "raw"):
-                sub_dir = radice_vault / ("raw" if sub == "raw" else f"wiki/{sub}")
-                if sub_dir.is_dir():
-                    for f_rm in sub_dir.glob("*"):
-                        try:
-                            if f_rm.is_file():
-                                f_rm.unlink()
-                        except OSError:
-                            pass
-            risolutore_artigiano.inizializza_vault_wiki(radice_vault)
+            if modalita_vault_ram:
+                risolutore_artigiano.svuota_vault_ram(session_id=sid_wiki)
+            elif radice_vault is not None:
+                for sub in ("synthesis", "concepts", "entities", "sources", "presentations", "raw"):
+                    sub_dir = radice_vault / ("raw" if sub == "raw" else f"wiki/{sub}")
+                    if sub_dir.is_dir():
+                        for f_rm in sub_dir.glob("*"):
+                            try:
+                                if f_rm.is_file():
+                                    f_rm.unlink()
+                            except OSError:
+                                pass
+                risolutore_artigiano.inizializza_vault_wiki(radice_vault)
             st.success("Wiki Vault reset successfully!")
             st.rerun()
 
@@ -976,18 +995,21 @@ with tab_wiki:
     st.graphviz_chart(risolutore_artigiano.costruisci_grafo_dot_wiki(radice_vault))
 
     st.markdown("### Browse Knowledge Base Pages (.md)")
-    tutti_md = list((radice_vault / "wiki").glob("*/*.md"))
-    if tutti_md:
-        nomi_md = sorted([str(p.relative_to(radice_vault)).replace("\\", "/") for p in tutti_md])
+    nomi_md = risolutore_artigiano.elenca_tutte_pagine_vault(
+        radice_vault=radice_vault, session_id=sid_wiki
+    )
+    if nomi_md:
         scelta_p = st.selectbox("Select Page to View:", nomi_md, key="sel_wiki_page")
-        file_sel = radice_vault / scelta_p
-        if file_sel.is_file():
-            contenuto_file = file_sel.read_text(encoding="utf-8", errors="ignore")
+        contenuto_file = risolutore_artigiano._leggi_file_vault(
+            scelta_p, radice_vault=radice_vault, session_id=sid_wiki
+        )
+        if contenuto_file is not None:
+            nome_dl = Path(scelta_p).name
             st.markdown(contenuto_file)
             st.download_button(
-                f"Download {file_sel.name}",
+                f"Download {nome_dl}",
                 data=contenuto_file.encode("utf-8"),
-                file_name=file_sel.name,
+                file_name=nome_dl,
                 mime="text/markdown",
                 key=f"dl_md_page_{file_sel.stem}",
             )

@@ -9,6 +9,8 @@ import io
 import json
 import re
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 from types import MappingProxyType
@@ -44,26 +46,117 @@ RADICE_VAULT_DEFAULT = Path(__file__).resolve().parent / "wiki_vault"
 PERCORSO_WIKI_DEFAULT = Path(__file__).resolve().parent / "wiki" / "bottega_llm_wiki.md"
 INTESTAZIONE_WIKI_DEFAULT = "# Bottega — Gen III Personal LLM Wiki\n\n"
 
-_VAULT_MEMORIA_RAM: Dict[str, str] = {}
+_LOCK_SESSIONI_ARTIGIANO = threading.RLock()
+_SESSIONI_VAULT_RAM: Dict[str, Dict[str, str]] = {"default": {}}
+_SESSIONI_CONTINUA_RAM: Dict[str, Dict[str, List[str]]] = {"default": {}}
+_SESSIONI_INDICE_BLOCCO_RAM: Dict[str, Dict[str, int]] = {"default": {}}
+_SESSIONI_LAST_SEEN_ARTIGIANO: Dict[str, float] = {"default": time.monotonic()}
+
+_VAULT_MEMORIA_RAM: Dict[str, str] = _SESSIONI_VAULT_RAM["default"]
 
 
-def svuota_vault_ram() -> None:
-    """Svuota completamente l'archivio del Second Brain conservato in RAM effimera."""
-    _VAULT_MEMORIA_RAM.clear()
+def _normalizza_sid_artigiano(session_id: Optional[str]) -> str:
+    """Normalizza l'identificativo di sessione RAM, ricadendo su 'default' se vuoto."""
+    sid = (session_id or "default").strip()
+    return sid if sid else "default"
+
+
+def _ottieni_vault_sessione(session_id: str = "default") -> Dict[str, str]:
+    """Restituisce il dizionario del vault RAM isolato per la sessione specificata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        _SESSIONI_LAST_SEEN_ARTIGIANO[sid] = time.monotonic()
+        if sid not in _SESSIONI_VAULT_RAM:
+            _SESSIONI_VAULT_RAM[sid] = {}
+        return _SESSIONI_VAULT_RAM[sid]
+
+
+def _ottieni_continua_sessione(session_id: str = "default") -> Dict[str, List[str]]:
+    """Restituisce la coda di continuazione isolata per la sessione specificata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        _SESSIONI_LAST_SEEN_ARTIGIANO[sid] = time.monotonic()
+        if sid not in _SESSIONI_CONTINUA_RAM:
+            _SESSIONI_CONTINUA_RAM[sid] = {}
+        return _SESSIONI_CONTINUA_RAM[sid]
+
+
+def _ottieni_indice_blocco_sessione(session_id: str = "default") -> Dict[str, int]:
+    """Restituisce il cursore dei blocchi letti isolato per la sessione specificata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        _SESSIONI_LAST_SEEN_ARTIGIANO[sid] = time.monotonic()
+        if sid not in _SESSIONI_INDICE_BLOCCO_RAM:
+            _SESSIONI_INDICE_BLOCCO_RAM[sid] = {}
+        return _SESSIONI_INDICE_BLOCCO_RAM[sid]
+
+
+def svuota_vault_ram(session_id: str = "default") -> None:
+    """Svuota completamente l'archivio del Second Brain conservato in RAM effimera per la sola sessione indicata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        if sid in _SESSIONI_VAULT_RAM:
+            _SESSIONI_VAULT_RAM[sid].clear()
+
+
+def svuota_tutte_strutture_sessione(session_id: str = "default") -> None:
+    """Svuota tutte e 5 le strutture RAM effimere esclusivamente per la sessione indicata."""
+    sid = _normalizza_sid_artigiano(session_id)
+    store_pgvector.svuota_sessione_ram(sid)
+    with _LOCK_SESSIONI_ARTIGIANO:
+        if sid in _SESSIONI_VAULT_RAM:
+            _SESSIONI_VAULT_RAM[sid].clear()
+        if sid in _SESSIONI_CONTINUA_RAM:
+            _SESSIONI_CONTINUA_RAM[sid].clear()
+        if sid in _SESSIONI_INDICE_BLOCCO_RAM:
+            _SESSIONI_INDICE_BLOCCO_RAM[sid].clear()
+        if sid != "default":
+            _SESSIONI_LAST_SEEN_ARTIGIANO.pop(sid, None)
+
+
+def pulisci_sessioni_scadute_ram(
+    ttl_secondi: int = 1800,
+    ora_corrente: Optional[float] = None,
+) -> int:
+    """Rimuove le sessioni RAM inattive oltre ttl_secondi da tutti e 5 gli store volatili."""
+    ora = time.monotonic() if ora_corrente is None else float(ora_corrente)
+    rimosse_store = store_pgvector.pulisci_sessioni_scadute_ram(
+        ttl_secondi=ttl_secondi,
+        ora_corrente=ora,
+    )
+    rimosse_art = 0
+    with _LOCK_SESSIONI_ARTIGIANO:
+        scadute = [
+            sid
+            for sid, ts in list(_SESSIONI_LAST_SEEN_ARTIGIANO.items())
+            if sid != "default" and (ora - ts) > ttl_secondi
+        ]
+        for sid in scadute:
+            _SESSIONI_VAULT_RAM.pop(sid, None)
+            _SESSIONI_CONTINUA_RAM.pop(sid, None)
+            _SESSIONI_INDICE_BLOCCO_RAM.pop(sid, None)
+            _SESSIONI_LAST_SEEN_ARTIGIANO.pop(sid, None)
+            rimosse_art += 1
+    return max(rimosse_store, rimosse_art)
 
 
 def _usa_vault_ram(radice_vault: Optional[Path] = None) -> bool:
-    """Restituisce True se operiamo in modalita Web RAM effimera (Zero-Data-Retention), False se locale o test."""
+    """Restituisce True in modalita Web RAM effimera, False se radice su disco o PostgreSQL locale attivo."""
     if radice_vault is not None:
         return False
-    return True
+    return not store_pgvector.e_postgres_locale_attivo()
 
 
-def _scrivi_file_vault(percorso_rel: str, contenuto: str, radice_vault: Optional[Path] = None) -> None:
-    """Scrive un file nel vault in RAM effimera o su disco locale."""
+def _scrivi_file_vault(
+    percorso_rel: str,
+    contenuto: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> None:
+    """Scrive un file nel vault in RAM effimera isolata per session_id o su disco locale."""
     chiave = percorso_rel.replace("\\", "/").lstrip("/")
     if _usa_vault_ram(radice_vault):
-        _VAULT_MEMORIA_RAM[chiave] = contenuto
+        _ottieni_vault_sessione(session_id)[chiave] = contenuto
         return
     radice = Path(radice_vault) if radice_vault is not None else RADICE_VAULT_DEFAULT
     target = radice / percorso_rel
@@ -71,11 +164,15 @@ def _scrivi_file_vault(percorso_rel: str, contenuto: str, radice_vault: Optional
     target.write_text(contenuto, encoding="utf-8")
 
 
-def _leggi_file_vault(percorso_rel: str, radice_vault: Optional[Path] = None) -> Optional[str]:
-    """Legge un file dal vault in RAM effimera o da disco."""
+def _leggi_file_vault(
+    percorso_rel: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> Optional[str]:
+    """Legge un file dal vault in RAM effimera isolata per session_id o da disco."""
     chiave = percorso_rel.replace("\\", "/").lstrip("/")
     if _usa_vault_ram(radice_vault):
-        return _VAULT_MEMORIA_RAM.get(chiave)
+        return _ottieni_vault_sessione(session_id).get(chiave)
     radice = Path(radice_vault) if radice_vault is not None else RADICE_VAULT_DEFAULT
     target = radice / percorso_rel
     if target.is_file():
@@ -86,12 +183,17 @@ def _leggi_file_vault(percorso_rel: str, radice_vault: Optional[Path] = None) ->
     return None
 
 
-def _elenca_file_vault(sottocartella: str, radice_vault: Optional[Path] = None) -> List[Tuple[str, str]]:
+def _elenca_file_vault(
+    sottocartella: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> List[Tuple[str, str]]:
     """Restituisce i file Markdown (nome, contenuto) della sottocartella specificata."""
     prefix = sottocartella.replace("\\", "/").strip("/") + "/"
     if _usa_vault_ram(radice_vault):
+        vault_sess = _ottieni_vault_sessione(session_id)
         ris: List[Tuple[str, str]] = []
-        for k, v in _VAULT_MEMORIA_RAM.items():
+        for k, v in vault_sess.items():
             if k.startswith(prefix) and k.endswith(".md"):
                 nome = k[len(prefix):]
                 if "/" not in nome:
@@ -109,6 +211,26 @@ def _elenca_file_vault(sottocartella: str, radice_vault: Optional[Path] = None) 
             except OSError:
                 pass
     return ris
+
+
+def elenca_tutte_pagine_vault(
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> List[str]:
+    """Restituisce tutti i percorsi relativi wiki/*/*.md presenti nel vault (RAM di sessione o disco)."""
+    if _usa_vault_ram(radice_vault):
+        vault_sess = _ottieni_vault_sessione(session_id)
+        return sorted(
+            k for k in vault_sess.keys()
+            if k.startswith("wiki/") and k.endswith(".md") and k.count("/") >= 2
+        )
+    radice = Path(radice_vault) if radice_vault is not None else RADICE_VAULT_DEFAULT
+    if not (radice / "wiki").is_dir():
+        return []
+    return sorted(
+        str(p.relative_to(radice)).replace("\\", "/")
+        for p in (radice / "wiki").glob("*/*.md")
+    )
 
 ENTITA_TECNICHE_NOTE = frozenset({
     "python", "pytest", "git", "github", "vscode", "vs code", "postgresql", "sql", "ast",
@@ -386,7 +508,7 @@ def _sintetizza_etichetta_frammento(testo_frammento: str, max_len: int = MAX_CAR
     return tronca_senza_spezzare_parola(compatto, max_len, suffisso="...")
 
 
-_REGISTRO_CONTINUAZIONI_MEMORIA: dict[str, List[str]] = {}
+_REGISTRO_CONTINUAZIONI_MEMORIA: dict[str, List[str]] = _SESSIONI_CONTINUA_RAM["default"]
 
 
 def e_richiesta_continua(testo: str) -> bool:
@@ -404,47 +526,52 @@ def e_richiesta_continua(testo: str) -> bool:
     )
 
 
-def imposta_pagine_continua(dominio: str, pagine: List[str]) -> None:
-    """Saves subsequent continuation pages in memory for sequential retrieval."""
+def imposta_pagine_continua(dominio: str, pagine: List[str], session_id: str = "default") -> None:
+    """Saves subsequent continuation pages in memory isolated per session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        _REGISTRO_CONTINUAZIONI_MEMORIA[dominio] = list(pagine)
-        _REGISTRO_CONTINUAZIONI_MEMORIA["__ultimo__"] = list(pagine)
+        reg = _ottieni_continua_sessione(session_id)
+        reg[dominio] = list(pagine)
+        reg["__ultimo__"] = list(pagine)
 
 
-def estrai_prossima_pagina_continua(dominio: str = "generale") -> Optional[str]:
-    """Pops and returns the next continuation page, or None if no pages are pending."""
+def estrai_prossima_pagina_continua(dominio: str = "generale", session_id: str = "default") -> Optional[str]:
+    """Pops and returns the next continuation page for session_id, or None if no pages are pending."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get(dominio)
+        reg = _ottieni_continua_sessione(session_id)
+        coda = reg.get(dominio)
         if not coda:
-            coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get("__ultimo__")
+            coda = reg.get("__ultimo__")
         if not coda:
             return None
         pagina = coda.pop(0)
-        _REGISTRO_CONTINUAZIONI_MEMORIA["__ultimo__"] = coda
+        reg["__ultimo__"] = coda
         return pagina
 
 
-def ha_pagine_continua_in_sospeso(dominio: str = "generale") -> bool:
-    """Returns True if there are remaining continuation pages waiting for the user."""
+def ha_pagine_continua_in_sospeso(dominio: str = "generale", session_id: str = "default") -> bool:
+    """Returns True if there are remaining continuation pages waiting for session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get(dominio) or _REGISTRO_CONTINUAZIONI_MEMORIA.get("__ultimo__")
+        reg = _ottieni_continua_sessione(session_id)
+        coda = reg.get(dominio) or reg.get("__ultimo__")
         return bool(coda)
 
 
-def conta_pagine_continua_rimanenti(dominio: str = "generale") -> int:
-    """Returns number of remaining continuation pages in queue."""
+def conta_pagine_continua_rimanenti(dominio: str = "generale", session_id: str = "default") -> int:
+    """Returns number of remaining continuation pages in queue for session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
-        coda = _REGISTRO_CONTINUAZIONI_MEMORIA.get(dominio) or _REGISTRO_CONTINUAZIONI_MEMORIA.get("__ultimo__")
+        reg = _ottieni_continua_sessione(session_id)
+        coda = reg.get(dominio) or reg.get("__ultimo__")
         return len(coda) if coda else 0
 
 
-def svuota_pagine_continua(dominio: Optional[str] = None) -> None:
-    """Clears pending continuation pages from memory."""
+def svuota_pagine_continua(dominio: Optional[str] = None, session_id: str = "default") -> None:
+    """Clears pending continuation pages from memory for session_id."""
     with SEGRETARIO_THE.sezione_sacra(dominio or "generale"):
+        reg = _ottieni_continua_sessione(session_id)
         if dominio is None:
-            _REGISTRO_CONTINUAZIONI_MEMORIA.clear()
+            reg.clear()
         else:
-            _REGISTRO_CONTINUAZIONI_MEMORIA.pop(dominio, None)
+            reg.pop(dominio, None)
 
 
 def _ripulisci_prefisso_tecnico_frammento(testo: str) -> str:
@@ -1506,20 +1633,24 @@ def _rileva_rifiuto_per_frammenti_non_pertinenti(soluzione: SoluzioneArtigiano) 
     return any(spia in testo_check for spia in _SPIE_DATO_ASSENTE_NEI_FRAMMENTI)
 
 
-_INDICE_ULTIMO_BLOCCO_LETTO_RAM: Dict[str, int] = {}
+_INDICE_ULTIMO_BLOCCO_LETTO_RAM: Dict[str, int] = _SESSIONI_INDICE_BLOCCO_RAM["default"]
 
 
-def approfondisci_sezioni_successive_documento(dominio: str = "generale") -> Optional[str]:
-    """Extracts and synthesizes subsequent unread blocks from the active document in RAM archive."""
-    if not _ARCHIVIO_MEMORIA_RAM:
+def approfondisci_sezioni_successive_documento(
+    dominio: str = "generale",
+    session_id: str = "default",
+) -> Optional[str]:
+    """Extracts and synthesizes subsequent unread blocks from the active document in session RAM archive."""
+    archivio_sess = store_pgvector.ottieni_archivio_ram(session_id)
+    if not archivio_sess:
         return None
     frammenti_dominio = [
-        item for item in _ARCHIVIO_MEMORIA_RAM
+        item for item in archivio_sess
         if item.get("dominio") == dominio and not str(item.get("titolo", "")).startswith("Ricerca:")
     ]
     if not frammenti_dominio:
         frammenti_dominio = [
-            item for item in _ARCHIVIO_MEMORIA_RAM
+            item for item in archivio_sess
             if not str(item.get("titolo", "")).startswith("Ricerca:")
         ]
     if not frammenti_dominio:
@@ -1528,24 +1659,30 @@ def approfondisci_sezioni_successive_documento(dominio: str = "generale") -> Opt
     blocchi_doc = [item for item in frammenti_dominio if item.get("titolo") == titolo_attivo]
     if not blocchi_doc:
         return None
-    indice_corrente = _INDICE_ULTIMO_BLOCCO_LETTO_RAM.get(dominio, 4)
+    indici_sess = _ottieni_indice_blocco_sessione(session_id)
+    indice_corrente = indici_sess.get(dominio, 4)
     if indice_corrente >= len(blocchi_doc):
         return None
     blocchi_succ = blocchi_doc[indice_corrente : indice_corrente + 4]
-    _INDICE_ULTIMO_BLOCCO_LETTO_RAM[dominio] = indice_corrente + 4
+    indici_sess[dominio] = indice_corrente + 4
     if not blocchi_succ:
         return None
     return _sintetizza_blocchi_in_markdown_pulito("Approfondimento sezioni successive", blocchi_succ)
 
 
-def _intercetta_e_eroga_continua(problema: str, dominio: str, lingua_rilevata: str) -> Optional[dict]:
+def _intercetta_e_eroga_continua(
+    problema: str,
+    dominio: str,
+    lingua_rilevata: str,
+    session_id: str = "default",
+) -> Optional[dict]:
     """Se la richiesta e' un comando di continuazione, eroga la pagina successiva o notifica di esaurimento."""
     if not e_richiesta_continua(problema):
         return None
-    prossima_pagina = estrai_prossima_pagina_continua(dominio)
+    prossima_pagina = estrai_prossima_pagina_continua(dominio, session_id=session_id)
     if prossima_pagina is not None:
-        ancora_in_sospeso = ha_pagine_continua_in_sospeso(dominio)
-        pagine_rim = conta_pagine_continua_rimanenti(dominio)
+        ancora_in_sospeso = ha_pagine_continua_in_sospeso(dominio, session_id=session_id)
+        pagine_rim = conta_pagine_continua_rimanenti(dominio, session_id=session_id)
         testo_erogato = ripara_parola_troncata(prossima_pagina)
         return {
             "semaforo": "VERDE",
@@ -1829,28 +1966,46 @@ def risolvi_da_artigiano(
     ipotesi_gia_escluse: Optional[List[str]] = None,
     llm_fn: Callable = chiama_ollama_json,
     max_caratteri_turno: int = 4000,
+    session_id: str = "default",
+    tenant_id: str = "default",
 ) -> dict:
-    """Universal closed-loop diagnostic cycle with cross-lingual query translation."""
+    """Universal closed-loop diagnostic cycle with cross-lingual query translation and session/tenant isolation."""
     if not problema or not problema.strip():
         raise ValueError("Violazione EWD401 (Miracolo Escluso): il problema non puo' essere vuoto.")
 
     lingua_rilevata = rileva_lingua_testo(problema)
 
-    risultato_continua = _intercetta_e_eroga_continua(problema, dominio, lingua_rilevata)
+    risultato_continua = _intercetta_e_eroga_continua(
+        problema, dominio, lingua_rilevata, session_id=session_id
+    )
     if risultato_continua is not None:
         return risultato_continua
 
-    _INDICE_ULTIMO_BLOCCO_LETTO_RAM[dominio] = 4
+    _ottieni_indice_blocco_sessione(session_id)[dominio] = 4
 
     blocco_lingua = _istruzione_lingua_tassativa(lingua_rilevata)
     query_multilingua = traduci_query_per_ricerca(problema)
-    if cercatore_esterno_fn is None and _ARCHIVIO_MEMORIA_RAM:
-        _ARCHIVIO_MEMORIA_RAM[:] = [
-            voce for voce in _ARCHIVIO_MEMORIA_RAM
+    archivio_sess = store_pgvector.ottieni_archivio_ram(session_id)
+    if cercatore_esterno_fn is None and archivio_sess:
+        archivio_sess[:] = [
+            voce for voce in archivio_sess
             if not str(voce.get("titolo", "")).startswith("Ricerca:")
         ]
     try:
-        rag = recupera_con_semaforo(query_multilingua, dominio=dominio, top_k=15)
+        if recupera_con_semaforo is store_pgvector.recupera_con_semaforo or session_id != "default" or tenant_id != "default":
+            rag = recupera_con_semaforo(
+                query_multilingua,
+                dominio=dominio,
+                top_k=15,
+                tenant_id=tenant_id,
+                session_id=session_id,
+            )
+        else:
+            rag = recupera_con_semaforo(
+                query_multilingua,
+                dominio=dominio,
+                top_k=15,
+            )
     except (psycopg2.Error, requests.exceptions.RequestException, RuntimeError):
         rag = {"semaforo": "ROJO", "s_max": 0.0, "s_dominio": 0.0, "frammenti": []}
 
