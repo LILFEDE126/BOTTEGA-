@@ -2075,7 +2075,11 @@ def test_v20_ram_effimera_web_filtro_ahaslides_e_query_composta_python_postgresq
     assert "LEFT JOIN" in primo_testo_sql and "HAVING" in primo_testo_sql
     assert "pg_isready" not in primo_testo_sql
 
-    cfg_g_v24 = config.get_llm_endpoint_config(provider="gemini", model="qwen2.5-coder:7b")
+    cfg_g_v24 = config.get_llm_endpoint_config(
+        provider="gemini",
+        api_key="test-dummy-key-offline",
+        model="qwen2.5-coder:7b",
+    )
     assert cfg_g_v24["model"].startswith("gemini-")
     assert store_pgvector._e_slide_rumore_o_indice("Il Club dei Duellanti Ron contro Hermione rictusempra", profilo_pulizia="slide_didattiche") is True
     assert store_pgvector._e_slide_rumore_o_indice("Il motto per le sciarpe", profilo_pulizia="slide_didattiche") is True
