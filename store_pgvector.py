@@ -403,10 +403,17 @@ def estrai_nomi_propri_frammento(testo_frammento: str) -> set[str]:
 
 def ha_termine_tematico(query_originale: str, query_tradotta: str, testo_frammento: str) -> bool:
     """Strato A guard: a shared place, company or person name or a shared date never proves a shared subject.
-    At least one subject word of the query (not a proper name, not a calendar word) must appear in the fragment."""
+    At least one subject word or technical alphanumeric SKU/part code of the query (not a proper name,
+    not a calendar word) must appear in the fragment."""
     testo_q_norm = _normalizza_accenti_minuscolo(f"{query_originale} {query_tradotta}")
+    testo_f_norm = _normalizza_accenti_minuscolo(testo_frammento)
+    codici_q = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_q_norm))
+    if codici_q:
+        codici_f = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_f_norm))
+        if codici_q & codici_f:
+            return True
     nomi_propri = estrai_nomi_propri_query(query_originale) | estrai_nomi_propri_frammento(testo_frammento)
-    parole_f = set(re.findall(r"[a-zñ]{3,}", _normalizza_accenti_minuscolo(testo_frammento)))
+    parole_f = set(re.findall(r"[a-zñ]{3,}", testo_f_norm))
 
     token_forti = {
         t for t in re.findall(r"[a-zñ]{5,}", testo_q_norm)

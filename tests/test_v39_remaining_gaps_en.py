@@ -243,3 +243,132 @@ def test_app_ui_helpers_traceability_and_two_stage_web_gate():
     assert store_pgvector.conta_frammenti_archivio_ram(session_id="default") == 0
 
     risolutore_artigiano.svuota_tutte_strutture_sessione(sid_generated)
+
+
+def test_relational_barrier_revision_conflict_and_torque_units_nm():
+    import grounding_numerico
+
+    ctx_revs = (
+        "Revisione 2022 (superata): coppia di serraggio flangia F10 pari a 45 Nm.\n"
+        "Revisione 2025 (vigente): sostituisce rev. 2022; nuova coppia di serraggio flangia F10 pari a 52 Nm."
+    )
+    q_rev = "Qual e la coppia di serraggio vigente nella revisione 2025 per la flangia F10?"
+    full_ctx = f"{q_rev}\n{ctx_revs}"
+
+    col_clean, err_clean = grounding_numerico.classifica_nodo_tricolore(
+        "Nella revisione 2025 vigente la coppia di serraggio della flangia F10 e' 52 Nm.",
+        full_ctx,
+        domanda=q_rev,
+    )
+    assert col_clean == "NERO"
+    assert err_clean == []
+
+    col_invented, err_invented = grounding_numerico.classifica_nodo_tricolore(
+        "Nella revisione 2025 la coppia della flangia F10 e' 58 Nm.",
+        full_ctx,
+        domanda=q_rev,
+    )
+    assert col_invented == "GRIGIO"
+    assert "58" in err_invented
+
+    col_swapped, err_swapped = grounding_numerico.classifica_nodo_tricolore(
+        "Nella revisione 2025 la coppia della flangia F10 e' 45 Nm.",
+        full_ctx,
+        domanda=q_rev,
+    )
+    assert col_swapped == "GRIGIO"
+    assert "45" in err_swapped
+
+    col_unit_mismatch, err_unit_mismatch = grounding_numerico.classifica_nodo_tricolore(
+        "Nella revisione 2025 la coppia della flangia F10 e' 52 bar.",
+        full_ctx,
+        domanda=q_rev,
+    )
+    assert col_unit_mismatch == "GRIGIO"
+    assert err_unit_mismatch != []
+
+    col_sign_flip, err_sign_flip = grounding_numerico.classifica_nodo_tricolore(
+        "Scostamento coppia -12,50%.",
+        "Scostamento coppia +12,50%.",
+    )
+    assert col_sign_flip == "GRIGIO"
+    assert err_sign_flip != []
+
+
+def test_scanned_pdf_and_ocr_guard_without_silent_exfiltration(monkeypatch):
+    import urllib.request
+    import grounding_numerico
+    import requests
+
+    def forbid_network(*_a, **_kw):
+        raise AssertionError("Network call forbidden in scanned PDF / OCR privacy test")
+
+    monkeypatch.setattr(requests, "post", forbid_network)
+    monkeypatch.setattr(requests, "get", forbid_network)
+    monkeypatch.setattr(urllib.request, "urlopen", forbid_network)
+    for key_var in ("LLM_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(key_var, raising=False)
+    monkeypatch.setattr(config, "LLM_API_KEY", "")
+
+    class FakeBlankPage:
+        def extract_text(self):
+            return "  "
+
+    class FakeBlankReader:
+        def __init__(self, *_a, **_kw):
+            self.pages = [FakeBlankPage()]
+
+    monkeypatch.setattr(store_pgvector, "PdfReader", FakeBlankReader)
+    monkeypatch.setattr(store_pgvector, "PDFIUM_DISPONIBILE", False)
+
+    sid_ocr = "v39_ocr_privacy"
+    store_pgvector.svuota_sessione_ram(sid_ocr)
+
+    blocks_no_optin = store_pgvector.estrai_blocchi_documento(
+        "scanned_contract.pdf",
+        b"%PDF-1.4 simulated scan without text",
+        consenti_ocr_cloud=False,
+        session_id=sid_ocr,
+    )
+    assert any("PDF_SCANSIONATO_SENZA_TESTO" in txt for _, txt in blocks_no_optin)
+
+    assert store_pgvector._estrai_testo_ocr_da_pdf_scansionato(b"%PDF-1.4 simulated scan") == []
+    pages_optin_no_key = store_pgvector.estrai_pagine_complete_per_audit_tabellare(
+        b"%PDF-1.4 simulated scan audit",
+        consenti_ocr_cloud=True,
+        session_id=sid_ocr,
+    )
+    assert isinstance(pages_optin_no_key, list)
+
+    dirty_table = (
+        "|  Codice  ||   Qta   |  Prezzo_Unit   |\n"
+        "|  KX-12   ||    3    |   14,50 €      |\n"
+        "|  KX-99   ||    2    |   80,00 EUR    |"
+    )
+
+    def forbid_external_cloud_allow_loopback_offline(url, *_a, **_kw):
+        url_str = str(url)
+        if not url_str.startswith(("http://127.0.0.1", "http://localhost")):
+            raise AssertionError(f"External network call forbidden: {url_str}")
+        raise requests.exceptions.ConnectionError("Local Ollama offline in CI")
+
+    monkeypatch.setattr(requests, "post", forbid_external_cloud_allow_loopback_offline)
+    store_pgvector.incasella_e_salva(
+        "tecnico", "dirty_listino.txt", [("Tabella", dirty_table)], session_id=sid_ocr
+    )
+    rag_dirty = store_pgvector.recupera_con_semaforo(
+        "Quanto costa il lotto di 3 pezzi KX-12 a 14,50 EUR?",
+        "tecnico",
+        session_id=sid_ocr,
+    )
+    assert rag_dirty["semaforo"] in ("VERDE", "AMBAR")
+    ctx_dirty = "\n".join(f["testo"] for f in rag_dirty["frammenti"])
+    col_ok, err_ok = grounding_numerico.classifica_nodo_tricolore(
+        "Il totale per 3 pezzi KX-12 a 14,50 EUR ciascuno e' 43,50 EUR.",
+        ctx_dirty,
+    )
+    assert col_ok == "NERO"
+    assert err_ok == []
+
+    store_pgvector.svuota_sessione_ram(sid_ocr)
+
