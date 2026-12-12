@@ -42,7 +42,7 @@ def _leggi_secret_streamlit(nome_chiave: str) -> str:
         if secrets_obj is not None and nome_chiave in secrets_obj:
             valore = secrets_obj[nome_chiave]
             return str(valore).strip() if valore is not None else ""
-    except (KeyError, AttributeError, TypeError, ValueError, RuntimeError):
+    except (KeyError, AttributeError, TypeError, ValueError, RuntimeError, OSError):
         return ""
     return ""
 

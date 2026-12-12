@@ -45,11 +45,10 @@ def _ottieni_session_id_ui() -> str:
 
 def _allinea_moduli_in_memoria() -> None:
     """Forces Python on Streamlit Cloud to reload Layers 0..3 from disk when a new git commit is deployed,
-    preventing stale sys.modules cache and ImportError while preserving the session-isolated RAM archive."""
+    preventing stale sys.modules cache and ImportError while preserving all active session-isolated RAM stores."""
     sid_corrente = _ottieni_session_id_ui()
     necessita_reload = (
-        st.session_state.get("_versione_moduli_the") != _VERSIONE_MODULI_THE
-        or not hasattr(store_pgvector, "conta_frammenti_archivio_ram")
+        not hasattr(store_pgvector, "conta_frammenti_archivio_ram")
         or not hasattr(store_pgvector, "normalizza_spazi_testo_pdf")
         or not hasattr(risolutore_artigiano, "formatta_risposta_artigiano_leggibile")
         or not hasattr(risolutore_artigiano, "compila_voce_wiki_markdown")
@@ -67,7 +66,14 @@ def _allinea_moduli_in_memoria() -> None:
         or not hasattr(cascata_strutturata, "esegui_audit_pdf_scansionato_python_first")
     )
     if necessita_reload:
-        archivio_precedente = list(store_pgvector.ottieni_archivio_ram(sid_corrente))
+        snapshot_sessioni_ram = {
+            chiave_s: list(voci_s)
+            for chiave_s, voci_s in getattr(store_pgvector, "_SESSIONI_MEMORIA_RAM", {}).items()
+        }
+        snapshot_vault_ram = {
+            chiave_v: dict(mappa_v)
+            for chiave_v, mappa_v in getattr(risolutore_artigiano, "_SESSIONI_VAULT_RAM", {}).items()
+        }
         moduli_ordinati = (
             config,
             logging_bottega,
@@ -87,18 +93,20 @@ def _allinea_moduli_in_memoria() -> None:
             if nome_mod in importlib.sys.modules:
                 importlib.reload(modulo)
 
-        archivio_ram_post = store_pgvector.ottieni_archivio_ram(sid_corrente)
-        if (
-            archivio_precedente
-            and st.session_state.get("documenti_archivio_sessione")
-            and not archivio_ram_post
-        ):
-            for voce in archivio_precedente:
-                if "testo" in voce:
-                    voce["testo"] = store_pgvector.normalizza_spazi_testo_pdf(voce["testo"])
-            archivio_ram_post.extend(archivio_precedente)
+        for sid_snap, voci_snap in snapshot_sessioni_ram.items():
+            if voci_snap and not store_pgvector.ottieni_archivio_ram(sid_snap):
+                for voce in voci_snap:
+                    if "testo" in voce:
+                        voce["testo"] = store_pgvector.normalizza_spazi_testo_pdf(voce["testo"])
+                store_pgvector.ottieni_archivio_ram(sid_snap).extend(voci_snap)
 
-        st.session_state["_versione_moduli_the"] = _VERSIONE_MODULI_THE
+        mappa_vault_post = getattr(risolutore_artigiano, "_SESSIONI_VAULT_RAM", None)
+        if isinstance(mappa_vault_post, dict):
+            for sid_v_snap, files_v_snap in snapshot_vault_ram.items():
+                if files_v_snap and not mappa_vault_post.get(sid_v_snap):
+                    mappa_vault_post[sid_v_snap] = dict(files_v_snap)
+
+    st.session_state["_versione_moduli_the"] = _VERSIONE_MODULI_THE
 
     archivio_sess_corrente = st.session_state.get("documenti_archivio_sessione", {})
     if archivio_sess_corrente:
@@ -130,7 +138,9 @@ if "sessione_web_effimera_attiva" not in st.session_state:
     st.session_state["sessione_web_effimera_attiva"] = True
 
 if "llm_wiki_voci" not in st.session_state:
-    st.session_state["llm_wiki_voci"] = risolutore_artigiano.carica_voci_wiki_da_disco()
+    st.session_state["llm_wiki_voci"] = risolutore_artigiano.carica_voci_wiki_da_disco(
+        session_id=_ottieni_session_id_ui()
+    )
 
 PROMPT_TASCHINO_UNIVERSALE = (
     'Always act with the "Craftsman Method (Strato L + Strato A + Strato D)":\n'
@@ -351,7 +361,9 @@ def _elabora_file_caricati(
         dim_file = len(raw_bytes)
 
         if estensione == ".zip":
-            n_zip = risolutore_artigiano.importa_vault_wiki_zip(raw_bytes)
+            n_zip = risolutore_artigiano.importa_vault_wiki_zip(
+                raw_bytes, session_id=_ottieni_session_id_ui()
+            )
             st.success(f"Obsidian Vault successfully restored: {n_zip} Markdown files imported!")
             st.toast(f"Vault ripristinato con successo: {n_zip} file .md!")
             nuovi_elaborati_ora += 1
@@ -361,13 +373,16 @@ def _elabora_file_caricati(
         if "## 📚 Voce Wiki:" in testo_file_wiki:
             voci_ripristinate = risolutore_artigiano.estrai_voci_wiki_da_testo_markdown(testo_file_wiki)
             if voci_ripristinate:
+                sid_card_up = _ottieni_session_id_ui()
                 if "llm_wiki_voci" not in st.session_state:
-                    st.session_state["llm_wiki_voci"] = risolutore_artigiano.carica_voci_wiki_da_disco()
+                    st.session_state["llm_wiki_voci"] = risolutore_artigiano.carica_voci_wiki_da_disco(
+                        session_id=sid_card_up
+                    )
                 voci_wiki_stato = st.session_state["llm_wiki_voci"]
                 for voce_r in voci_ripristinate:
                     if voce_r not in voci_wiki_stato:
                         voci_wiki_stato.append(voce_r)
-                    risolutore_artigiano.salva_voce_wiki_su_disco(voce_r)
+                    risolutore_artigiano.salva_voce_wiki_su_disco(voce_r, session_id=sid_card_up)
                 st.toast(f"Gen III Wiki: {len(voci_ripristinate)} voci ripristinate con successo!")
         if singolo_file.name not in archivio_sess and len(archivio_sess) >= max_documenti:
             st.warning(
@@ -415,7 +430,7 @@ def _elabora_file_caricati(
                     ram_globale = _conta_frammenti_ram_sicuro()
                     try:
                         risolutore_artigiano.esegui_ingest_documento_in_wiki(
-                            singolo_file.name, dominio_scelto, blocchi_doc
+                            singolo_file.name, dominio_scelto, blocchi_doc, session_id=sid_ui
                         )
                     except (OSError, RuntimeError) as err_ing:
                         logging_bottega.log.warning(
@@ -433,7 +448,7 @@ def _elabora_file_caricati(
                 nuovi_elaborati_ora += 1
             except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
                 logging_bottega.log_exception(
-                    "Errore indicizzazione documento caricato", "APP_DOC_001", err
+                    "Errore indicizzazione documento caricato: %s", "APP_DOC_001", err
                 )
                 st.error(
                     logging_bottega.redigi_segreti_testo(
@@ -468,13 +483,16 @@ def _salva_testo_incollato_in_archivio(
     if "## 📚 Voce Wiki:" in testo_pulito:
         voci_ripristinate = risolutore_artigiano.estrai_voci_wiki_da_testo_markdown(testo_pulito)
         if voci_ripristinate:
+            sid_card_p = _ottieni_session_id_ui()
             if "llm_wiki_voci" not in st.session_state:
-                st.session_state["llm_wiki_voci"] = risolutore_artigiano.carica_voci_wiki_da_disco()
+                st.session_state["llm_wiki_voci"] = risolutore_artigiano.carica_voci_wiki_da_disco(
+                    session_id=sid_card_p
+                )
             voci_wiki_stato = st.session_state["llm_wiki_voci"]
             for voce_r in voci_ripristinate:
                 if voce_r not in voci_wiki_stato:
                     voci_wiki_stato.append(voce_r)
-                risolutore_artigiano.salva_voce_wiki_su_disco(voce_r)
+                risolutore_artigiano.salva_voce_wiki_su_disco(voce_r, session_id=sid_card_p)
             st.toast(f"Gen III Wiki: {len(voci_ripristinate)} voci ripristinate con successo!")
 
     raw_bytes = testo_pulito.encode("utf-8")
@@ -526,7 +544,7 @@ def _salva_testo_incollato_in_archivio(
         )
         try:
             risolutore_artigiano.esegui_ingest_documento_in_wiki(
-                titolo_pulito, dominio_scelto, blocchi_doc
+                titolo_pulito, dominio_scelto, blocchi_doc, session_id=sid_paste
             )
         except (OSError, RuntimeError) as err_ing_p:
             logging_bottega.log.warning(
@@ -545,7 +563,7 @@ def _salva_testo_incollato_in_archivio(
         return True
     except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
         logging_bottega.log_exception(
-            "Errore salvataggio testo incollato in archivio", "APP_DOC_002", err
+            "Errore salvataggio testo incollato in archivio: %s", "APP_DOC_002", err
         )
         st.error(
             logging_bottega.redigi_segreti_testo(
@@ -850,9 +868,13 @@ with tab_artigiano:
                 voci_wiki = st.session_state.setdefault("llm_wiki_voci", [])
                 if voce_wiki not in voci_wiki:
                     voci_wiki.append(voce_wiki)
-                risolutore_artigiano.salva_voce_wiki_su_disco(voce_wiki)
+                risolutore_artigiano.salva_voce_wiki_su_disco(
+                    voce_wiki, session_id=_ottieni_session_id_ui()
+                )
             except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
-                logging_bottega.log_exception("Errore in risolvi_da_artigiano UI", "APP_ART_001", err)
+                logging_bottega.log_exception(
+                    "Errore in risolvi_da_artigiano UI: %s", "APP_ART_001", err
+                )
                 st.error(
                     logging_bottega.redigi_segreti_testo(
                         f"Error during diagnostic execution ({provider_ui}): {err}"
@@ -1035,7 +1057,11 @@ with tab_wiki:
 
     sid_wiki = _ottieni_session_id_ui()
     modalita_vault_ram = not store_pgvector.e_postgres_locale_attivo()
-    radice_vault = None if modalita_vault_ram else risolutore_artigiano.inizializza_vault_wiki()
+    radice_vault = (
+        None
+        if modalita_vault_ram
+        else risolutore_artigiano.inizializza_vault_wiki(session_id=sid_wiki)
+    )
     n_sources = len(risolutore_artigiano._elenca_file_vault("wiki/sources", radice_vault=radice_vault, session_id=sid_wiki))
     n_concepts = len(risolutore_artigiano._elenca_file_vault("wiki/concepts", radice_vault=radice_vault, session_id=sid_wiki))
     n_entities = len(risolutore_artigiano._elenca_file_vault("wiki/entities", radice_vault=radice_vault, session_id=sid_wiki))
@@ -1052,7 +1078,7 @@ with tab_wiki:
     b1, b2, b3, b4 = st.columns(4)
     with b1:
         if st.button("🔍 Run Wiki Health Check (Lint)", key="btn_lint_wiki_tab"):
-            esito_lint = risolutore_artigiano.esegui_lint_wiki(radice_vault)
+            esito_lint = risolutore_artigiano.esegui_lint_wiki(radice_vault, session_id=sid_wiki)
             st.success(
                 f"Health Status: {esito_lint['stato_salute']} | "
                 f"Total Pages: {esito_lint['pagine_totali']} | "
@@ -1073,14 +1099,14 @@ with tab_wiki:
                 "risposta_discorsiva": "Executive summary generated from Knowledge Vault.",
             }
             testo_marp, path_marp = risolutore_artigiano.genera_presentazione_marp(
-                ult_prob, ult_esito, radice_vault
+                ult_prob, ult_esito, radice_vault, session_id=sid_wiki
             )
             st.session_state["ultimo_marp_testo"] = testo_marp
             st.session_state["ultimo_marp_nome"] = path_marp.name
             st.success(f"Marp Presentation created: {path_marp.name}")
 
     with b3:
-        dati_zip = risolutore_artigiano.esporta_vault_wiki_zip(radice_vault)
+        dati_zip = risolutore_artigiano.esporta_vault_wiki_zip(radice_vault, session_id=sid_wiki)
         st.download_button(
             "📦 Download Full Obsidian Vault (.zip)",
             data=dati_zip,
@@ -1103,7 +1129,7 @@ with tab_wiki:
                                     f_rm.unlink()
                             except OSError:
                                 pass
-                risolutore_artigiano.inizializza_vault_wiki(radice_vault)
+                risolutore_artigiano.inizializza_vault_wiki(radice_vault, session_id=sid_wiki)
             st.success("Wiki Vault reset successfully!")
             st.rerun()
 
@@ -1117,7 +1143,9 @@ with tab_wiki:
         )
 
     st.markdown("### Visual Knowledge Map (Wikilinks Graph)")
-    st.graphviz_chart(risolutore_artigiano.costruisci_grafo_dot_wiki(radice_vault))
+    st.graphviz_chart(
+        risolutore_artigiano.costruisci_grafo_dot_wiki(radice_vault, session_id=sid_wiki)
+    )
 
     st.markdown("### Browse Knowledge Base Pages (.md)")
     nomi_md = risolutore_artigiano.elenca_tutte_pagine_vault(
@@ -1180,7 +1208,9 @@ with tab_ponte_web:
                 for idx_rw, fr_w in enumerate(rag_w.get("frammenti", []), start=1):
                     blocchi_trovati.append((f"Archive Fragment {idx_rw}", fr_w["testo"]))
             except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err_web:
-                logging_bottega.log_exception("Errore recupero RAG in Free Web Bridge", "APP_WEB_001", err_web)
+                logging_bottega.log_exception(
+                    "Errore recupero RAG in Free Web Bridge: %s", "APP_WEB_001", err_web
+                )
             for sez_est, txt_est in seed_bottega.cerca_nel_prontuario_locale(problema_web):
                 if not any(txt_est in blocco_es[1] for blocco_es in blocchi_trovati):
                     blocchi_trovati.append((sez_est, txt_est))
@@ -1299,7 +1329,9 @@ with tab_codice:
                             mime="text/markdown",
                         )
                     except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
-                        logging_bottega.log_exception("Errore in esegui_cascata UI", "APP_CAS_001", err)
+                        logging_bottega.log_exception(
+                            "Errore in esegui_cascata UI: %s", "APP_CAS_001", err
+                        )
                         st.error(
                             logging_bottega.redigi_segreti_testo(
                                 f"Error during cascade execution ({provider_ui}): {err}"
@@ -1359,7 +1391,9 @@ with tab_codice:
                     )
                 st.session_state["ultimo_esito_audit_4c"] = esito_4c
             except (RuntimeError, ValueError, OSError, KeyError, TypeError) as err_4c:
-                logging_bottega.log_exception("Errore in 4C Python-First Math Audit", "APP_CAS_4C", err_4c)
+                logging_bottega.log_exception(
+                    "Errore in 4C Python-First Math Audit: %s", "APP_CAS_4C", err_4c
+                )
                 st.error(
                     logging_bottega.redigi_segreti_testo(
                         f"Error during Python-First Math Audit: {err_4c}"
