@@ -140,6 +140,11 @@ try:
             return esegui_ingest(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:
             raise HTTPException(status_code=401, detail=str(err_auth)) from err_auth
+        except ValueError as err_val:
+            raise HTTPException(
+                status_code=422,
+                detail=logging_bottega.redigi_segreti_testo(str(err_val)),
+            ) from None
         except RuntimeError as err_int:
             raise HTTPException(
                 status_code=500,
@@ -156,6 +161,11 @@ try:
             return esegui_solve(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:
             raise HTTPException(status_code=401, detail=str(err_auth)) from err_auth
+        except ValueError as err_val:
+            raise HTTPException(
+                status_code=422,
+                detail=logging_bottega.redigi_segreti_testo(str(err_val)),
+            ) from None
         except RuntimeError as err_int:
             raise HTTPException(
                 status_code=500,

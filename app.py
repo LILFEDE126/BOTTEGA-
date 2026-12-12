@@ -34,9 +34,19 @@ ALTEZZA_AUDIT_WEB_UI = 140
 DIVISORE_MB = 1024 * 1024
 
 
+def _ottieni_session_id_ui() -> str:
+    """Restituisce l'identificativo univoco della sessione browser corrente (mai 'default')."""
+    sid = st.session_state.get("bottega_session_id")
+    if not sid or sid == "default":
+        sid = f"sess_{uuid.uuid4().hex}"
+        st.session_state["bottega_session_id"] = sid
+    return sid
+
+
 def _allinea_moduli_in_memoria() -> None:
     """Forces Python on Streamlit Cloud to reload Layers 0..3 from disk when a new git commit is deployed,
-    preventing stale sys.modules cache and ImportError while preserving the in-memory PDF archive."""
+    preventing stale sys.modules cache and ImportError while preserving the session-isolated RAM archive."""
+    sid_corrente = _ottieni_session_id_ui()
     necessita_reload = (
         st.session_state.get("_versione_moduli_the") != _VERSIONE_MODULI_THE
         or not hasattr(store_pgvector, "conta_frammenti_archivio_ram")
@@ -57,7 +67,7 @@ def _allinea_moduli_in_memoria() -> None:
         or not hasattr(cascata_strutturata, "esegui_audit_pdf_scansionato_python_first")
     )
     if necessita_reload:
-        archivio_precedente = list(getattr(store_pgvector, "_ARCHIVIO_MEMORIA_RAM", []))
+        archivio_precedente = list(store_pgvector.ottieni_archivio_ram(sid_corrente))
         moduli_ordinati = (
             config,
             logging_bottega,
@@ -77,38 +87,32 @@ def _allinea_moduli_in_memoria() -> None:
             if nome_mod in importlib.sys.modules:
                 importlib.reload(modulo)
 
+        archivio_ram_post = store_pgvector.ottieni_archivio_ram(sid_corrente)
         if (
             archivio_precedente
             and st.session_state.get("documenti_archivio_sessione")
-            and not getattr(store_pgvector, "_ARCHIVIO_MEMORIA_RAM", None)
+            and not archivio_ram_post
         ):
             for voce in archivio_precedente:
                 if "testo" in voce:
                     voce["testo"] = store_pgvector.normalizza_spazi_testo_pdf(voce["testo"])
-            store_pgvector._ARCHIVIO_MEMORIA_RAM.extend(archivio_precedente)
+            archivio_ram_post.extend(archivio_precedente)
 
         st.session_state["_versione_moduli_the"] = _VERSIONE_MODULI_THE
 
     archivio_sess_corrente = st.session_state.get("documenti_archivio_sessione", {})
     if archivio_sess_corrente:
-        titoli_in_ram = {
-            voce_ram.get("titolo") for voce_ram in getattr(store_pgvector, "_ARCHIVIO_MEMORIA_RAM", [])
-        }
+        archivio_ram_sess = store_pgvector.ottieni_archivio_ram(sid_corrente)
+        titoli_in_ram = {voce_ram.get("titolo") for voce_ram in archivio_ram_sess}
         for nome_doc_s, meta_doc_s in archivio_sess_corrente.items():
             blocchi_s = meta_doc_s.get("blocchi") or []
             if blocchi_s and nome_doc_s not in titoli_in_ram:
                 store_pgvector.incasella_e_salva(
-                    meta_doc_s.get("dominio", "generale"), nome_doc_s, blocchi_s
+                    meta_doc_s.get("dominio", "generale"),
+                    nome_doc_s,
+                    blocchi_s,
+                    session_id=sid_corrente,
                 )
-
-
-def _ottieni_session_id_ui() -> str:
-    """Restituisce l'identificativo univoco della sessione browser corrente (mai 'default')."""
-    sid = st.session_state.get("bottega_session_id")
-    if not sid or sid == "default":
-        sid = f"sess_{uuid.uuid4().hex}"
-        st.session_state["bottega_session_id"] = sid
-    return sid
 
 
 _allinea_moduli_in_memoria()
@@ -501,7 +505,10 @@ def _salva_testo_incollato_in_archivio(
     chiave_doc = f"{dominio_scelto}:{sha_file}"
 
     try:
-        blocchi_doc = store_pgvector.estrai_blocchi_documento(titolo_pulito, raw_bytes)
+        sid_paste = _ottieni_session_id_ui()
+        blocchi_doc = store_pgvector.estrai_blocchi_documento(
+            titolo_pulito, raw_bytes, session_id=sid_paste
+        )
         n_ins = 0
         if not blocchi_doc:
             st.warning(f"No readable text extracted from '{titolo_pulito}'.")
@@ -514,7 +521,9 @@ def _salva_testo_incollato_in_archivio(
                 err_init,
                 extra={"code": "APP_INIT_002"},
             )
-        n_ins = store_pgvector.incasella_e_salva(dominio_scelto, titolo_pulito, blocchi_doc)
+        n_ins = store_pgvector.incasella_e_salva(
+            dominio_scelto, titolo_pulito, blocchi_doc, session_id=sid_paste
+        )
         try:
             risolutore_artigiano.esegui_ingest_documento_in_wiki(
                 titolo_pulito, dominio_scelto, blocchi_doc
@@ -973,11 +982,17 @@ with tab_artigiano:
             ]
             st.dataframe(righe_tracciabilita_ui, use_container_width=True, hide_index=True)
 
-        if risolutore_artigiano.ha_pagine_continua_in_sospeso(dominio_scelto):
+        if risolutore_artigiano.ha_pagine_continua_in_sospeso(
+            dominio_scelto, session_id=_ottieni_session_id_ui()
+        ):
             st.info("📖 More content available for this topic: click the button below (or type 'continua') to continue the explanation.")
             if st.button("➡️ Continue Reading — Next Part ('continua')", type="primary", key="btn_continua_sotto"):
                 with st.spinner("Retrieving next part..."):
-                    esito_cont = risolutore_artigiano.risolvi_da_artigiano("continua", dominio=dominio_scelto)
+                    esito_cont = risolutore_artigiano.risolvi_da_artigiano(
+                        "continua",
+                        dominio=dominio_scelto,
+                        session_id=_ottieni_session_id_ui(),
+                    )
                     testo_cont = esito_cont.get("risposta_discorsiva", "")
                     parte_pulita = risolutore_artigiano.rimuovi_coda_audit_6_punti(testo_cont)
                     parti = st.session_state.setdefault("parti_discorso_accumulate", [])
@@ -1121,7 +1136,7 @@ with tab_wiki:
                 data=contenuto_file.encode("utf-8"),
                 file_name=nome_dl,
                 mime="text/markdown",
-                key=f"dl_md_page_{file_sel.stem}",
+                key=f"dl_md_page_{Path(scelta_p).stem}",
             )
     else:
         st.info("No pages in the Knowledge Vault yet. Upload documents or ask questions to populate it.")
@@ -1156,7 +1171,12 @@ with tab_ponte_web:
             query_tradotta_w = client_ollama.traduci_query_per_ricerca(problema_web)
             blocchi_trovati = []
             try:
-                rag_w = store_pgvector.recupera_con_semaforo(query_tradotta_w, dominio="generale", top_k=4)
+                rag_w = store_pgvector.recupera_con_semaforo(
+                    query_tradotta_w,
+                    dominio="generale",
+                    top_k=4,
+                    session_id=_ottieni_session_id_ui(),
+                )
                 for idx_rw, fr_w in enumerate(rag_w.get("frammenti", []), start=1):
                     blocchi_trovati.append((f"Archive Fragment {idx_rw}", fr_w["testo"]))
             except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err_web:
@@ -1216,6 +1236,7 @@ with tab_ponte_web:
                     "generale",
                     f"Verified Web Bridge Audit: {titolo_audit}",
                     [("Verified Response", audit_corrente["testo"])],
+                    session_id=_ottieni_session_id_ui(),
                 )
                 st.toast(f"Saved {n_salvati_web} certified fragment(s) to volatile session memory!")
         else:
