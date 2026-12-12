@@ -135,8 +135,10 @@ Text inside node labels is sanitized by stripping unescaped double quotes and ba
 Before committing any change to Git, the agent **must** run and pass both verification test batteries:
 
 ```bash
-# 1. Pure Unit Test Battery (64 pure offline tests, zero network, zero DB)
+# 1. Pure Unit Test Battery (90 pure offline tests: 64 core + 26 modular Ring 0..4 English QA)
 python -m pytest -v
+# Optional: run only the 5 modular Ring 0..4 English QA suites
+python -m pytest tests/test_ring*_en.py -v
 
 # 2. Domain B2B Benchmark (25 real high-density test cases)
 python benchmarks/valuta_benchmark_verticale.py --check-only
@@ -148,7 +150,7 @@ python benchmarks/valuta_e2e_reale.py --dry-run
 ```
 
 ### Acceptance Thresholds
-- **Unit Tests:** 64/64 Passed (100%, 0 Failures, 0 Skipped, 0 AST comment violations).
+- **Unit Tests:** 90/90 Passed (100%, 0 Failures, 0 Skipped, 0 AST comment violations).
 - **B2B Benchmark:** 25/25 Passed (100%), Average latency $< 150\text{ ms}$, 0 relational barrier violations.
 - **Vault Hygiene:** `wiki_vault/wiki/synthesis/` must remain clean after test runs.
 

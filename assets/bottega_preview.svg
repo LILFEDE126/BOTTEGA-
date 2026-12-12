@@ -254,7 +254,7 @@
 
   <rect x="836" y="447" width="276" height="58" rx="4" fill="#0d1117" stroke="#30363d"/>
   <text x="846" y="465" fill="#79c0ff" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" font-weight="700">
-    4-Category Numeral Parser (JISO)
+    4-Category Numeral Parser
   </text>
   <text x="846" y="481" fill="#c9d1d9" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10">
     • Disambiguates 14.400 (int) vs 14,4 (dec)
