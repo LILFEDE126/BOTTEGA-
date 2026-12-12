@@ -21,11 +21,11 @@ PATRON_MIGLIAIA_EN_DEC = re.compile(r"^-?\d{1,3}(?:,\d{3})+\.\d+$")
 PATRON_MIGLIAIA_EN_INT = re.compile(r"^-?\d{1,3}(?:,\d{3})+$")
 PATRON_INTERI_PURI = re.compile(r"(?<![\d.,])(?:(?<![0-9A-Za-z])-)?\d+(?![\d%]|[.,]\d)")
 PATRON_INTERI_TECNICI = re.compile(
-    r"(?:(?<![0-9A-Za-z])-)?(?<![\d.,])\d+(?=\s*(?:°\s*c|°c|eur/kg|€/kg|eur/m2|€/m2|kwh|kw|litri|l/min|l/h|m3/h|kg/m3|bar|euro|eur|€|\$|km|giorni|ore|mesi|anni|min|minuti|sec|secondi|cm|mm|kg|hz|db|ohm|gradi|volt|ampere|watt)\b)",
+    r"(?:(?<![0-9A-Za-z])-)?(?<![\d.,])\d+(?=\s*(?:°\s*c|°c|(?:eur|€|\$)/(?:kg|t|m2|m3|l|kwh|h|pz|mese|anno)|kwh|kw|litri|l/min|l/h|m3/h|kg/m3|bar|euro|eur|€|\$|km|giorni|ore|mesi|anni|min|minuti|sec|secondi|cm|mm|kg|hz|db|ohm|gradi|volt|ampere|watt)\b)",
     re.IGNORECASE,
 )
 PATRON_UNITA_COMPOSTA = re.compile(
-    r"((?:(?<![0-9A-Za-z])-)?\d+(?:[.,]\d+)?)\s*(°\s*c|°c|eur/kg|€/kg|eur/m2|€/m2|l/min|l/h|m3/h|kg/m3|kwh|kw|bar|%|kg|cm|mm|hz|db|ohm)",
+    r"((?:(?<![0-9A-Za-z])-)?\d+(?:[.,]\d+)?)\s*(°\s*c|°c|(?:eur|€|\$)/(?:kg|t|m2|m3|l|kwh|h|pz|mese|anno)|l/min|l/h|m3/h|kg/m3|kwh|kw|bar|%|kg|cm|mm|hz|db|ohm)(?![a-zA-Z])",
     re.IGNORECASE,
 )
 PATRON_INDICE_ELENCO_RIGA = re.compile(r"(?m)^(\s*(?:[-*]\s+)?)(?:\*\*)?\d+[.)](?:\*\*)?\s+")
