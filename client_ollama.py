@@ -359,6 +359,13 @@ def _invia_richiesta_gemini_nativa(
                     raise
                 except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as err_t:
                     ultimo_err_http = err_t
+                    log.warning(
+                        "Timeout/Connessione su endpoint Gemini nativo %s/%s: %s",
+                        versione_api,
+                        mod_cand,
+                        redigi_segreti_testo(str(err_t)),
+                        extra={"code": "LLM_GEM_NET_001"},
+                    )
                     continue
     if ultimo_err_http is not None:
         raise ultimo_err_http
@@ -566,7 +573,7 @@ def chiama_ollama_json(
             codici_recuperabili = (
                 (400, 404, 429, 500, 502, 503, 504)
                 if cfg["provider"] == "gemini"
-                else (429, 502, 503, 504)
+                else (429, 500, 502, 503, 504)
             )
             if status_code in codici_recuperabili and t_variante > 0:
                 ultimo_errore = err

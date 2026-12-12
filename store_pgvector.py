@@ -166,7 +166,7 @@ def pulisci_sessioni_scadute_ram(
         scadute = [
             sid
             for sid, ts in list(_SESSIONI_LAST_SEEN_RAM.items())
-            if sid != "default" and (ora - ts) > ttl_secondi
+            if sid != "default" and (ttl_secondi <= 0 or (ora - ts) > ttl_secondi)
         ]
         for sid in scadute:
             _SESSIONI_ARCHIVIO_RAM.pop(sid, None)
@@ -427,11 +427,15 @@ def ha_termine_tematico(query_originale: str, query_tradotta: str, testo_frammen
     return not solo_nomi_o_date
 
 
-def conta_frammenti_archivio_ram(titolo: Optional[str] = None) -> int:
-    """Returns the number of indexed fragments currently stored in the in-memory RAM archive."""
+def conta_frammenti_archivio_ram(
+    titolo: Optional[str] = None,
+    session_id: str = "default",
+) -> int:
+    """Returns the number of indexed fragments currently stored in the session-isolated RAM archive."""
+    archivio = ottieni_archivio_ram(session_id)
     if titolo is None:
-        return len(_ARCHIVIO_MEMORIA_RAM)
-    return sum(1 for item in _ARCHIVIO_MEMORIA_RAM if item.get("titolo") == titolo)
+        return len(archivio)
+    return sum(1 for item in archivio if item.get("titolo") == titolo)
 
 
 _TERMINI_CAMELCASE_PROTETTI = (
@@ -1324,14 +1328,23 @@ def estrai_blocchi_documento(
                     doc_pdfium.close()
 
         if not estratto_con_pdfium:
-            lettore = PdfReader(io.BytesIO(contenuto_bytes))
             pagine_raw = []
-            for idx, pagina in enumerate(lettore.pages, start=1):
-                try:
-                    testo_pag = (pagina.extract_text() or "").strip()
-                except (PyPdfError, ValueError, KeyError, TypeError):
-                    testo_pag = ""
-                pagine_raw.append((idx, testo_pag))
+            try:
+                lettore = PdfReader(io.BytesIO(contenuto_bytes))
+                for idx, pagina in enumerate(lettore.pages, start=1):
+                    try:
+                        testo_pag = (pagina.extract_text() or "").strip()
+                    except (PyPdfError, ValueError, KeyError, TypeError):
+                        testo_pag = ""
+                    pagine_raw.append((idx, testo_pag))
+            except (PyPdfError, ValueError, KeyError, TypeError, OSError) as err_pdf:
+                log.warning(
+                    "Lettura PDF '%s' fallita (file corrotto o troncato): %s",
+                    nome_file,
+                    err_pdf,
+                    extra={"code": "PDF_CORRUPT_001"},
+                )
+                pagine_raw = []
 
         totale_caratteri = sum(len(re.findall(r"\w", t)) for _, t in pagine_raw)
         pdf_senza_testo = (not pagine_raw) or (totale_caratteri < 30)
