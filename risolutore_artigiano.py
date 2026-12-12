@@ -28,7 +28,7 @@ from config import (
     SOGLIA_S_MAX_RICERCA_EST_SUCCESSO,
     TIMEOUT_OLLAMA_SECONDS,
 )
-from logging_bottega import log
+from logging_bottega import log, redigi_segreti_testo
 from geometria_semaforo import classifica_modalita_metodo, richiede_azione_mutativa_testo
 from grounding_numerico import (
     arrotonda_esatto_el_x8,
@@ -2092,7 +2092,7 @@ def risolvi_da_artigiano(
     dominio: str = "generale",
     cercatore_esterno_fn: Optional[Callable[[str], List[Tuple[str, str]]]] = None,
     ipotesi_gia_escluse: Optional[List[str]] = None,
-    llm_fn: Callable = chiama_ollama_json,
+    llm_fn: Optional[Callable] = None,
     max_caratteri_turno: int = 4000,
     session_id: str = "default",
     tenant_id: str = "default",
@@ -2102,6 +2102,9 @@ def risolvi_da_artigiano(
     """Universal closed-loop diagnostic cycle with cross-lingual query translation and session/tenant isolation."""
     if not problema or not problema.strip():
         raise ValueError("Violazione EWD401 (Miracolo Escluso): il problema non puo' essere vuoto.")
+
+    if llm_fn is None:
+        llm_fn = chiama_ollama_json
 
     lingua_rilevata = rileva_lingua_testo(problema)
 
@@ -2246,6 +2249,10 @@ def risolvi_da_artigiano(
             problema, rag["frammenti"], escluse_pulite, lingua=lingua_rilevata
         )
         sintesi_deterministica_attiva = True
+        if not errore_strumento_rilevato:
+            errore_strumento_rilevato = (
+                f"Errore LLM ({redigi_segreti_testo(str(err))}): attiva sintesi deterministica locale."
+            )
 
     if not ricerca_esterna_eseguita and _rileva_rifiuto_per_frammenti_non_pertinenti(soluzione):
         if cercatore_esterno_fn is not None:
