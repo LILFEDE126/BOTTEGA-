@@ -20,7 +20,7 @@ MAX_IPOTESI_ESCLUSE_API: int = 30
 
 
 class RichiestaIngest(BaseModel):
-    """Contratto di ingresso validato per l'indicizzazione di un documento o blocco testuale."""
+    """Validated input contract for indexing a document or text block into an isolated session/tenant."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -33,7 +33,7 @@ class RichiestaIngest(BaseModel):
 
 
 class RichiestaSolve(BaseModel):
-    """Contratto di ingresso validato per la risoluzione diagnostica/RAG tramite motore Bottega."""
+    """Validated input contract for deterministic RAG + Write-Barrier resolution."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -46,22 +46,22 @@ class RichiestaSolve(BaseModel):
 
 
 def verifica_api_key(chiave_header: Optional[str]) -> None:
-    """Verifica in tempo costante (hmac.compare_digest) l'header X-API-Key rispetto a BOTTEGA_API_KEY."""
+    """Verifies X-API-Key against BOTTEGA_API_KEY in constant time (hmac.compare_digest), failing closed."""
     chiave_attesa = (os.getenv("BOTTEGA_API_KEY") or config.BOTTEGA_API_KEY or "").strip()
     if not chiave_attesa:
         raise PermissionError(
-            "BOTTEGA_API_KEY non configurata: impossibile autorizzare richieste API headless."
+            "BOTTEGA_API_KEY is not configured: headless API requests are denied (fail-closed)."
         )
     chiave_ricevuta = (chiave_header or "").strip()
     if not chiave_ricevuta or not hmac.compare_digest(chiave_ricevuta, chiave_attesa):
-        raise PermissionError("Header X-API-Key mancante o non valido.")
+        raise PermissionError("Missing or invalid X-API-Key header.")
 
 
 def esegui_health() -> Dict[str, Any]:
-    """Handler puro GET /health: restituisce stato del servizio e modalita' archivio."""
+    """Pure GET /health handler returning service status and storage mode."""
     return {
         "status": "ok",
-        "engine": "bottega-leonardesca-v35",
+        "engine": "bottega-leonardesca-v38",
         "postgres_locale_attivo": store_pgvector.e_postgres_locale_attivo(),
     }
 
@@ -70,7 +70,7 @@ def esegui_ingest(
     richiesta: RichiestaIngest,
     api_key_header: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Handler sottile POST /ingest: autentica, valida e delega l'indicizzazione al Livello 2."""
+    """Thin POST /ingest handler: authenticates, validates and delegates indexing to Ring 2."""
     verifica_api_key(api_key_header)
     try:
         n_inseriti = store_pgvector.incasella_e_salva(
@@ -84,7 +84,7 @@ def esegui_ingest(
         raise
     except Exception as err_ingest:
         msg_pulito = logging_bottega.redigi_segreti_testo(str(err_ingest))
-        raise RuntimeError(f"Errore interno durante ingest: {msg_pulito}") from None
+        raise RuntimeError(f"Internal error during ingest: {msg_pulito}") from None
     return {
         "status": "ok",
         "frammenti_inseriti": n_inseriti,
@@ -99,7 +99,7 @@ def esegui_solve(
     api_key_header: Optional[str] = None,
     llm_fn: Optional[Callable] = None,
 ) -> Dict[str, Any]:
-    """Handler sottile POST /solve: autentica, valida e delega la risoluzione al Livello 3."""
+    """Thin POST /solve handler: authenticates, validates and delegates resolution to Ring 3."""
     verifica_api_key(api_key_header)
     kwargs_solve: Dict[str, Any] = {
         "problema": richiesta.problema,
@@ -117,17 +117,17 @@ def esegui_solve(
         raise
     except Exception as err_solve:
         msg_pulito = logging_bottega.redigi_segreti_testo(str(err_solve))
-        raise RuntimeError(f"Errore interno durante solve: {msg_pulito}") from None
+        raise RuntimeError(f"Internal error during solve: {msg_pulito}") from None
 
 
 try:
     from fastapi import FastAPI, Header, HTTPException
 
-    app = FastAPI(title="Bottega Leonardesca Headless API", version="37.0")
+    app = FastAPI(title="Bottega Leonardesca Headless API", version="38.0")
 
     @app.get("/health")
     def endpoint_health() -> Dict[str, Any]:
-        """Espone lo stato del motore Bottega."""
+        """Exposes service health and active persistence backend."""
         return esegui_health()
 
     @app.post("/ingest")
@@ -135,7 +135,7 @@ try:
         richiesta: RichiestaIngest,
         x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     ) -> Dict[str, Any]:
-        """Espone l'indicizzazione isolata per tenant_id e session_id."""
+        """Exposes tenant/session-isolated document indexing."""
         try:
             return esegui_ingest(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:
@@ -151,7 +151,7 @@ try:
         richiesta: RichiestaSolve,
         x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     ) -> Dict[str, Any]:
-        """Espone la risoluzione RAG + Write-Barrier isolata per tenant_id e session_id."""
+        """Exposes tenant/session-isolated RAG + Write-Barrier resolution."""
         try:
             return esegui_solve(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:

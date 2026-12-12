@@ -1,6 +1,6 @@
 # Bottega Leonardesca & THE Engine
 
-[![Pure Unit Tests](https://img.shields.io/badge/tests-64%20passed-brightgreen?style=flat-square&logo=pytest)](tests/test_bottega.py)
+[![Pure Unit Tests](https://img.shields.io/badge/tests-90%20passed-brightgreen?style=flat-square&logo=pytest)](tests/test_bottega.py)
 [![Architecture](https://img.shields.io/badge/THE%20Hierarchy-5%20Acyclic%20Rings%20(EWD196)-blue?style=flat-square)](config.py)
 [![Zero Frameworks](https://img.shields.io/badge/Dependencies-Zero%20LangChain%20%2F%20LlamaIndex-orange?style=flat-square)](requirements.txt)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
@@ -36,17 +36,38 @@ Every module at layer $L$ may import **exclusively** modules at layer $< L$. Bot
 
 ## Quick Start & Verification
 
-### 1. Run the 64 Pure Unit Tests & Synthetic E2E Benchmark (Zero Network, Zero DB, Zero LLM)
+### 1. Run the 90 Pure Unit Tests & Synthetic E2E Benchmark (Zero Network, Zero DB, Zero LLM)
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
 python -m pytest -v
+# Run only the 5 modular Ring 0..4 English QA suites:
+python -m pytest tests/test_ring*_en.py -v
 python benchmarks/valuta_benchmark_verticale.py --check-only
 python benchmarks/valuta_e2e_reale.py --dry-run
 # Optional real side-by-side comparison (LLM_NUDO vs LLM_CON_BOTTEGA) against an env-configured LLM:
 # python benchmarks/valuta_e2e_reale.py --live --max-cases 15 --output C:\path\outside\repo\e2e_live.json
 ```
+
+### Architecture & English Module Map (5 Acyclic THE Rings — EWD196)
+
+| Ring | Module | English Architectural Role |
+| :---: | :--- | :--- |
+| **0** | `config.py` | Validated env/secrets configuration, thresholds, primary-source whitelist, and provider endpoint resolution |
+| **0** | `logging_bottega.py` | Non-blocking `QueueHandler` UTC JSON/text logging with centralized secret redaction |
+| **0** | `anatomia_ast.py` | Pure static AST analyzer for bare `except:`, unbounded loops, mutable globals, and call graphs |
+| **1** | `geometria_semaforo.py` | L2 vector normalization, cosine similarity, 3-way RRF (`K=60`), EWD472 guarded semaphore, and 3-mode DAG router |
+| **1** | `grounding_numerico.py` | Exact `Decimal (ROUND_HALF_UP)` arithmetic, Tri-Color Write-Barrier (EWD496A), per-number traceability, and Tab 4C math |
+| **1** | `ispezione_moduli.py` | AST enforcement of strict acyclic ring hierarchy (`EWD196`) + Radon cyclomatic complexity |
+| **1** | `presidio_concorrenza.py` | Banker's Algorithm (`EWD116`), P/V semaphores (`EWD123`), and Holyness Counter (`EWD113`) |
+| **2** | `store_pgvector.py` | Session-isolated RAM stores with TTL, multi-tenant PostgreSQL + `pgvector` hybrid retrieval, and local PDF extraction |
+| **2** | `client_ollama.py` | Agnostic LLM adapter (Ollama, OpenAI-compatible, Gemini/Groq/OpenRouter) with EWD426 JSON self-stabilization |
+| **3** | `seed_bottega.py` | Reference knowledge base seeding, primary-source tiering, and external lookup connectors |
+| **3** | `cascata_strutturata.py` | Structured Python-first deterministic audit cascade (Layers L -> A -> D) |
+| **3** | `risolutore_artigiano.py` | Closed-loop diagnostic orchestrator, 3 epistemic states, 2-stage external confirmation gate, and safe ZIP vault |
+| **4** | `app.py` | Streamlit interactive web UI (zero nested expanders, session isolation, traceability table) |
+| **4** | `api_bottega.py` | Thin headless REST API (`FastAPI` optional) with fail-closed `X-API-Key` auth and Pydantic `extra="forbid"` |
 
 > **Nota trasparenza benchmark E2E (`--dry-run` vs `--live`):** `--dry-run` esegue una verifica deterministica offline della pipeline su una baseline strawman sintetica (non costituisce una metrica LLM live); le metriche comparative reali su modelli neurali provengono esclusivamente dall'esecuzione `--live`.
 

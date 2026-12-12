@@ -371,10 +371,24 @@ def esegui_benchmark_e2e_live(
         else:
             nudo_ok = _contiene_valore_atteso(val_att, risp_nuda_testo) and not err_num_nudo
 
-        sid = f"e2e_live_{caso['id']}"
-        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        sid_a = f"e2e_live_a_{caso['id']}"
+        sid_b = f"e2e_live_b_{caso['id']}"
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid_a)
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
         for d in caso.get("documenti", []):
-            store_pgvector.incasella_e_salva("tecnico", d["titolo"], [("Sez 1", d["testo"])], session_id=sid)
+            store_pgvector.incasella_e_salva("tecnico", d["titolo"], [("Sez 1", d["testo"])], session_id=sid_a)
+        sid_query = sid_a
+        if cat == "CONCORRENZA_SESSIONI":
+            doc_b = caso.get("documento_sessione_b")
+            if doc_b:
+                store_pgvector.incasella_e_salva(
+                    "tecnico", doc_b["titolo"], [("Sez 1", doc_b["testo"])], session_id=sid_b
+                )
+            if caso.get("atteso_isolamento_b_rojo"):
+                sid_query = sid_b
+            else:
+                risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
+                sid_query = sid_a
 
         t0_b = time.perf_counter()
         errore_b_msg = ""
@@ -384,16 +398,18 @@ def esegui_benchmark_e2e_live(
                 domanda,
                 dominio="tecnico",
                 llm_fn=llm_live,
-                session_id=sid,
+                session_id=sid_query,
             )
         except PermissionError:
-            risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+            risolutore_artigiano.svuota_tutte_strutture_sessione(sid_a)
+            risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
             raise
         except Exception as err_b:
             errore_b_msg = logging_bottega.redigi_segreti_testo(str(err_b))
         lat_b = round((time.perf_counter() - t0_b) * 1000.0, 2)
         latenze_bottega.append(lat_b)
-        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid_a)
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid_b)
 
         sem_b = str(esito.get("semaforo", "ROJO"))
         nodo_b = str(esito.get("colore_nodo_ewd496a", "GRIGIO"))
