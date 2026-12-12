@@ -372,3 +372,43 @@ def test_scanned_pdf_and_ocr_guard_without_silent_exfiltration(monkeypatch):
 
     store_pgvector.svuota_sessione_ram(sid_ocr)
 
+
+def test_si_unit_regex_word_boundaries_and_sku_anti_false_green(monkeypatch):
+    import grounding_numerico
+
+    assert grounding_numerico._estrai_coppie_valore_unita("variabile 10 nm_test e 10 bar_max e 12 mpa2") == set()
+
+    col_pos, err_pos = grounding_numerico.classifica_nodo_tricolore(
+        "Pressione 12 MPa, depressione 250 kPa, regime 3000 rpm, coppia 45 N·m.",
+        "Specifica: pressione 12 MPa, depressione 250 kPa, regime 3000 rpm, coppia 45 Nm.",
+    )
+    assert col_pos == "NERO"
+    assert err_pos == []
+
+    col_inv_si, err_inv_si = grounding_numerico.classifica_nodo_tricolore(
+        "Pressione 19 MPa e regime 4500 rpm.",
+        "Specifica: pressione 12 MPa e regime 3000 rpm.",
+    )
+    assert col_inv_si == "GRIGIO"
+    assert "19" in err_inv_si and "4500" in err_inv_si
+
+    assert store_pgvector._estrai_codici_sku_tecnici("utf-8 v39 http2 a4 h24 mp4 b2b q3") == set()
+    assert store_pgvector._estrai_codici_sku_tecnici("kx-12 p-10 f10 t900") == {"kx-12", "p-10", "f10", "t900"}
+
+    off_topic_q = "Qual e il fatturato previsionale 2029 con utf-8 v39 http2 a4 h24?"
+    it_doc = "Manuale parser: il modulo legge file utf-8 tramite protocollo http2 versione v39 fogli a4 h24."
+    assert store_pgvector.ha_termine_tematico(off_topic_q, off_topic_q.lower(), it_doc) is False
+
+    sid_sku = "v39_sku_guard"
+    store_pgvector.svuota_sessione_ram(sid_sku)
+    store_pgvector.incasella_e_salva("tecnico", "parser_doc.txt", [("Sez 1", it_doc)], session_id=sid_sku)
+    rag_off = store_pgvector.recupera_con_semaforo(off_topic_q, "tecnico", session_id=sid_sku)
+    assert rag_off["semaforo"] == "ROJO"
+    store_pgvector.svuota_sessione_ram(sid_sku)
+
+    monkeypatch.setenv("BOTTEGA_API_KEY", "v39-valid-key")
+    bad_req = api_bottega.RichiestaSolve(problema="   ", dominio="tecnico")
+    with pytest.raises(PermissionError):
+        api_bottega.esegui_solve(bad_req, api_key_header="wrong-key")
+
+

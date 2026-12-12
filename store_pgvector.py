@@ -319,6 +319,28 @@ def _normalizza_accenti_minuscolo(testo: str) -> str:
     return re.sub(r"[ùúüû]", "u", testo_n)
 
 
+_TOKEN_ALFANUMERICI_GENERICI_NON_SKU = frozenset({
+    "utf-8", "utf8", "utf-16", "utf16", "utf-32", "utf32", "iso-8859",
+    "http1", "http2", "http3", "ipv4", "ipv6", "sha1", "sha256", "sha512",
+    "md5", "mp3", "mp4", "b2b", "b2c", "p2p", "h24", "a3", "a4", "a5",
+    "m2", "m3", "co2", "h2o", "q1", "q2", "q3", "q4", "2d", "3d", "base64",
+})
+
+
+def _estrai_codici_sku_tecnici(testo_norm: str) -> set[str]:
+    """Estrae codici tecnici/SKU alfanumerici (almeno 1 lettera e 1 cifra) escludendo sigle generiche di formato/versione."""
+    grezzi = re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_norm)
+    risultato: set[str] = set()
+    for tok in grezzi:
+        if tok in _TOKEN_ALFANUMERICI_GENERICI_NON_SKU:
+            continue
+        if re.fullmatch(r"v\d+", tok):
+            continue
+        if any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok):
+            risultato.add(tok)
+    return risultato
+
+
 def _copertura_termini_specifici(
     query_originale: str,
     query_tradotta: str,
@@ -332,7 +354,7 @@ def _copertura_termini_specifici(
         token_str for token_str in re.findall(r"[a-zñ]{5,}", testo_q_norm)
         if token_str not in PAROLE_POLISEMICHE_TRASVERSALI and token_str not in STOPWORDS_RICERCA_COMUNI
     }
-    codici_q = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_q_norm))
+    codici_q = _estrai_codici_sku_tecnici(testo_q_norm)
     decimali_q = set(re.findall(r"\b\d+[.,]\d+\b", testo_q_norm))
     totale_q = len(token_q) + len(codici_q) + len(decimali_q)
     if totale_q == 0:
@@ -340,7 +362,7 @@ def _copertura_termini_specifici(
 
     testo_f_norm = _normalizza_accenti_minuscolo(testo_frammento)
     parole_f = set(re.findall(r"[a-zñ]{5,}", testo_f_norm))
-    codici_f = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_f_norm))
+    codici_f = _estrai_codici_sku_tecnici(testo_f_norm)
     decimali_f = set(re.findall(r"\b\d+[.,]\d+\b", testo_f_norm))
 
     trovati = (
@@ -407,9 +429,9 @@ def ha_termine_tematico(query_originale: str, query_tradotta: str, testo_frammen
     not a calendar word) must appear in the fragment."""
     testo_q_norm = _normalizza_accenti_minuscolo(f"{query_originale} {query_tradotta}")
     testo_f_norm = _normalizza_accenti_minuscolo(testo_frammento)
-    codici_q = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_q_norm))
+    codici_q = _estrai_codici_sku_tecnici(testo_q_norm)
     if codici_q:
-        codici_f = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_f_norm))
+        codici_f = _estrai_codici_sku_tecnici(testo_f_norm)
         if codici_q & codici_f:
             return True
     nomi_propri = estrai_nomi_propri_query(query_originale) | estrai_nomi_propri_frammento(testo_frammento)
