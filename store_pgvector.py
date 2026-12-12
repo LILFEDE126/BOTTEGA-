@@ -42,7 +42,7 @@ from config import (
     get_db_config,
     risolvi_chiave_api,
 )
-from logging_bottega import log, log_exception
+from logging_bottega import log, log_exception, redigi_segreti_testo
 from geometria_semaforo import (
     costruisci_testo_ancorato,
     fondi_rrf,
@@ -506,6 +506,9 @@ def normalizza_spazi_testo_pdf(testo: str) -> str:
     if not testo:
         return ""
     mappa_ligature = (
+        ("\ufeff", ""),
+        ("\u00a0", " "),
+        ("\u202f", " "),
         ("\ue009", "tt"),
         ("\ue008", "ff"),
         ("\ue007", "ff"),
@@ -974,7 +977,20 @@ def _invia_parti_multimodali_gemini_ocr(
                     testo_trascritto = "\n".join(testi_p).strip()
                     if testo_trascritto:
                         return testo_trascritto
-                except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, KeyError):
+                except (
+                    urllib.error.URLError,
+                    urllib.error.HTTPError,
+                    TimeoutError,
+                    OSError,
+                    ValueError,
+                    KeyError,
+                ) as err_ocr:
+                    log.warning(
+                        "Richiesta OCR multimodale Gemini fallita (%s): %s",
+                        mod_c,
+                        redigi_segreti_testo(str(err_ocr)),
+                        extra={"code": "OCR_HTTP_001"},
+                    )
                     continue
     return ""
 
@@ -1315,6 +1331,73 @@ def estrai_testo_da_pdf(
     return "\n\n".join(f"### [{sez}]\n{txt}" for sez, txt in blocchi if txt and txt.strip())
 
 
+def _e_riga_tabellare_sporca(riga: str) -> bool:
+    """Rileva se una riga appartiene a una tabella (pipe, tabulazioni o colonne allineate a spazi multipli)."""
+    r = riga.strip()
+    if not r:
+        return False
+    if "|" in r or "\t" in riga:
+        return True
+    return len(re.findall(r"\S+\s{3,}\S+", r)) >= 1
+
+
+def _normalizza_testo_tabellare_sporco(testo_grezzo: str) -> str:
+    """Pulisce BOM UTF-8, NBSP, tabulazioni, pipe irregolari e intestazioni spezzate su 2 righe nei file testuali."""
+    if not testo_grezzo:
+        return ""
+    pulito = (
+        testo_grezzo.replace("\ufeff", "")
+        .replace("\u00a0", " ")
+        .replace("\u202f", " ")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+    righe_orig = pulito.split("\n")
+    righe_norm: List[str] = []
+    for riga in righe_orig:
+        if not riga.strip():
+            righe_norm.append("")
+            continue
+        if _e_riga_tabellare_sporca(riga):
+            r_lav = re.sub(r"\t+", " | ", riga.strip())
+            r_lav = re.sub(r"\|{2,}", "|", r_lav)
+            r_lav = re.sub(r"(?<=\S) {3,}(?=\S)", " | ", r_lav)
+            r_lav = re.sub(r"\s*\|\s*", " | ", r_lav).strip()
+            r_lav = re.sub(r"(\d)(€)", r"\1 \2", r_lav)
+            r_lav = re.sub(r"(€)(\d)", r"\1 \2", r_lav)
+            righe_norm.append(r_lav)
+        else:
+            righe_norm.append(riga)
+
+    righe_fuse: List[str] = []
+    idx_r = 0
+    while idx_r < len(righe_norm):
+        corr = righe_norm[idx_r]
+        if (
+            idx_r + 1 < len(righe_norm)
+            and corr.strip()
+            and righe_norm[idx_r + 1].strip().startswith("(")
+            and "|" in righe_norm[idx_r + 1]
+            and not bool(re.search(r"\d+[.,]\d+", corr))
+        ):
+            unita_hdr = f"{corr.rstrip()} {righe_norm[idx_r + 1].lstrip()}"
+            idx_r += 2
+            if (
+                idx_r + 1 < len(righe_norm)
+                and not righe_norm[idx_r].strip()
+                and _e_riga_tabellare_sporca(righe_norm[idx_r + 1])
+            ):
+                righe_fuse.append(unita_hdr)
+                idx_r += 1
+                continue
+            righe_fuse.append(unita_hdr)
+            continue
+        righe_fuse.append(corr)
+        idx_r += 1
+
+    return "\n".join(righe_fuse)
+
+
 def estrai_blocchi_documento(
     nome_file: str,
     contenuto_bytes: bytes,
@@ -1416,7 +1499,9 @@ def estrai_blocchi_documento(
             cache_blocchi[chiave_cache] = list(blocchi_pdf)
         return blocchi_pdf
 
-    testo_doc = contenuto_bytes.decode("utf-8", errors="replace")
+    testo_doc = contenuto_bytes.decode("utf-8-sig", errors="replace").replace("\ufeff", "")
+    if not nome_file.strip().lower().endswith(".py"):
+        testo_doc = _normalizza_testo_tabellare_sporco(testo_doc)
     paragrafi = [p.strip() for p in re.split(r"\n\s*\n", testo_doc) if p.strip()]
     if not paragrafi and testo_doc.strip():
         risultato_txt = _suddividi_testo_in_blocchi(testo_doc.strip(), "Paragraph 1")
