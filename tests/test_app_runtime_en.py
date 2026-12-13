@@ -6,9 +6,11 @@ RAM/Wiki isolation, Tab 2 Wiki rendering, error secret redaction, per-number
 traceability tables, and the two-stage external source confirmation gate.
 """
 
+import ast
 from pathlib import Path
 import sys
 import threading
+from typing import Any, Dict, List
 import psycopg2
 import pytest
 import requests
@@ -314,7 +316,7 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
         assert len(pending) == 1
         assert pending[0]["tier"] == "FONTE_PRIMARIA"
         warnings_text = "\n".join(w.value for w in at.warning)
-        assert "Gate a 2 Stadi" in warnings_text
+        assert "Waiting for your confirmation" in warnings_text
 
         at.button(key="btn_conferma_fonti_esterne").click()
         at.run()
@@ -326,9 +328,9 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
         assert len(esito_finale.get("tracciabilita_cifre") or []) >= 1
 
         metric_labels = [m.label for m in at.metric]
-        assert "Copertura delle Fonti Recuperate" in metric_labels
-        assert "Stato Epistemico & Metodo" in metric_labels
-        assert "Valori Riscontrati nelle Fonti" in metric_labels
+        assert "Source Coverage" in metric_labels
+        assert "Answer Status" in metric_labels
+        assert "Numbers Check" in metric_labels
         assert len(at.dataframe) >= 1
 
         at.text_area(key="prob_web").set_value("Check hydraulic threshold 45 bar")
@@ -342,10 +344,10 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
             "Step 2 — Paste the web AI response here",
             "The system fails at an invented 999.75 bar threshold.",
         )
-        _click_button_by_label(at, "Step 2 — Audit Response with Tri-Color Write Barrier")
+        _click_button_by_label(at, "Step 2 — Check Numbers in External Response")
         at.run()
         assert not at.exception
-        assert any("GREY Node Blocked" in e.value for e in at.error)
+        assert any("Unverified numbers held back" in e.value for e in at.error)
 
         _set_text_area_by_label(
             at,
@@ -358,3 +360,307 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
         assert any("Functions/Methods: 1" in s.value for s in at.success)
     finally:
         risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+
+
+def _load_app_viewmodel_helpers() -> Dict[str, Any]:
+    """Compiles only the pure L4 ViewModel functions from app.py without executing Streamlit UI."""
+    src = APP_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    target_names = {
+        "_formatta_stato_copertura_ui",
+        "_formatta_stato_cifre_ui",
+        "_formatta_tabella_tracciabilita_ui",
+        "_formatta_tier_fonte_ui",
+        "_formatta_modalita_audit_ui",
+    }
+    fn_nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in target_names
+    ]
+    assert {n.name for n in fn_nodes} == target_names
+    mod = ast.Module(body=fn_nodes, type_ignores=[])
+    ns: Dict[str, Any] = {"Any": Any, "Dict": Dict, "List": List}
+    exec(compile(mod, filename=str(APP_PATH), mode="exec"), ns)
+    return ns
+
+
+def test_app_viewmodel_maps_all_internal_states_and_traceability_to_plain_english() -> None:
+    """Verifies every pure L4 ViewModel mapper translates internal engine codes into
+    plain, honest English with zero internal jargon and zero forbidden claims."""
+    vm = _load_app_viewmodel_helpers()
+    fmt_cov = vm["_formatta_stato_copertura_ui"]
+    fmt_num = vm["_formatta_stato_cifre_ui"]
+    fmt_tab = vm["_formatta_tabella_tracciabilita_ui"]
+    fmt_tier = vm["_formatta_tier_fonte_ui"]
+    fmt_mode = vm["_formatta_modalita_audit_ui"]
+
+    cov_err = fmt_cov("ROJO", "ERRORE_STRUMENTO")
+    assert cov_err["titolo"] == "Could not read file or connect to service"
+    assert cov_err["badge"] == "Technical issue"
+
+    cov_ok = fmt_cov("VERDE", "VERIFICATO")
+    assert cov_ok["titolo"] == "Found in your documents"
+    assert cov_ok["badge"] == "High coverage"
+
+    cov_partial = fmt_cov("AMBAR", "VERIFICATO")
+    assert cov_partial["titolo"] == "Partial match — please review the details below"
+    assert cov_partial["badge"] == "Partial coverage"
+
+    cov_miss = fmt_cov("ROJO", "NON_VERIFICATO")
+    assert cov_miss["titolo"] == "Not found in your documents"
+    assert cov_miss["badge"] == "Insufficient coverage"
+
+    num_ok = fmt_num("NERO", 0)
+    assert num_ok["titolo"] == "Numbers checked against sources"
+    assert "Every cited figure matches" in num_ok["sottotitolo"]
+
+    num_bad = fmt_num("GRIGIO", 2)
+    assert num_bad["titolo"] == "Unverified numbers held back"
+    assert "Held back (2)" == num_bad["badge"]
+
+    rows = fmt_tab(
+        [
+            {
+                "valore": "45,00",
+                "unita": "bar",
+                "stato": "trovato",
+                "passaggio_fonte": "Datasheet page 1: 45,00 bar",
+                "formula": "",
+            },
+            {
+                "valore": "90,00",
+                "unita": "bar",
+                "stato": "calcolato",
+                "passaggio_fonte": "Derived",
+                "formula": "45,00 * 2",
+            },
+            {
+                "valore": "999,00",
+                "unita": "bar",
+                "stato": "non_verificato",
+                "passaggio_fonte": "Not found",
+                "formula": "",
+            },
+        ]
+    )
+    assert [r["Status"] for r in rows] == [
+        "Found in document",
+        "Calculated",
+        "Unverified (held back)",
+    ]
+    assert list(rows[0].keys()) == ["Value", "Unit", "Status", "Source Excerpt", "Formula"]
+
+    assert fmt_tier("FONTE_PRIMARIA") == "Official Reference Source"
+    assert fmt_tier("FONTE_WEB_ESTERNA") == "External Web Page (Opt-In)"
+    assert fmt_tier("WEB_GENERICO") == "External Web Page (Opt-In)"
+    assert fmt_tier("FONTE_PRIMARIA", "IN_ATTESA_CONFERMA") == "Waiting for your confirmation"
+
+    m1 = fmt_mode("RISPOSTA_DIRETTA", "causa_probabile")
+    assert m1 == {"modalita": "Direct answer", "esito": "Single supported explanation"}
+    m2 = fmt_mode("VERIFICA_MIRATA", "ipotesi_multiple_aperte")
+    assert m2 == {"modalita": "Targeted verification", "esito": "Multiple open possibilities"}
+    m3 = fmt_mode("PIANO_REVERSIBILE", "dati_insufficienti")
+    assert m3 == {"modalita": "Reversible step plan", "esito": "Insufficient evidence"}
+
+    all_outputs = "\n".join(
+        [
+            str(cov_err),
+            str(cov_ok),
+            str(cov_partial),
+            str(cov_miss),
+            str(num_ok),
+            str(num_bad),
+            str(rows),
+            fmt_tier("FONTE_PRIMARIA"),
+            fmt_tier("FONTE_WEB_ESTERNA"),
+            fmt_tier("FONTE_PRIMARIA", "IN_ATTESA_CONFERMA"),
+            str(m1),
+            str(m2),
+            str(m3),
+        ]
+    )
+    for jargon in ("ROJO", "AMBAR", "NERO", "GRIGIO", "EWD496A", "ERRORE_STRUMENTO", "s_max"):
+        assert jargon not in all_outputs
+    for banned in ("100% Verified", "Verified from Your Files", "never used to train", "non indovina mai"):
+        assert banned not in all_outputs
+
+
+def _collect_all_rendered_ui_text(at: AppTest) -> str:
+    """Collects every user-visible text string rendered by AppTest across main body and sidebar."""
+    chunks: List[str] = []
+    for scope in (at, at.sidebar):
+        for attr in ("title", "header", "subheader", "markdown", "caption", "info", "success", "warning", "error"):
+            for elem in getattr(scope, attr, []):
+                chunks.append(str(getattr(elem, "value", "")))
+        for m in getattr(scope, "metric", []):
+            chunks.append(str(getattr(m, "label", "")))
+            chunks.append(str(getattr(m, "value", "")))
+    return "\n".join(chunks)
+
+
+def test_app_runtime_plain_english_no_jargon_across_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs AppTest across initial startup and all engine outcome states (VERDE/NERO,
+    AMBAR/GRIGIO, ROJO, ERRORE_STRUMENTO, traceability table, and external source gate),
+    verifying zero exceptions, zero internal jargon, zero forbidden promises, and
+    session isolation."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    forbidden_jargon = (
+        "ROJO",
+        "AMBAR",
+        "NERO",
+        "GRIGIO",
+        "EWD496A",
+        "EWD196",
+        "s_max",
+        "RISPOSTA_DIRETTA",
+        "VERIFICA_MIRATA",
+        "PIANO_REVERSIBILE",
+        "ERRORE_STRUMENTO",
+        "Artigiano",
+        "Semaforo",
+    )
+    forbidden_claims = (
+        "100% Verified",
+        "Verified from Your Files",
+        "never used to train",
+        "non indovina mai",
+    )
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+    assert sid != "default"
+
+    try:
+        initial_text = _collect_all_rendered_ui_text(at)
+        assert "1. Add your documents" in initial_text
+        assert "2. Ask a question" in initial_text
+        assert "3. Review the answer and checked numbers." in initial_text
+        for tok in forbidden_jargon:
+            assert tok not in initial_text, f"Jargon '{tok}' leaked in initial state"
+        for claim in forbidden_claims:
+            assert claim not in initial_text, f"Forbidden claim '{claim}' leaked in initial state"
+
+        scenarios = [
+            {
+                "name": "verde_nero",
+                "esito": {
+                    "semaforo": "VERDE",
+                    "s_max": 0.92,
+                    "modalita": "AZIONE_SINGOLA_VERIFICABILE",
+                    "modalita_metodo": "RISPOSTA_DIRETTA",
+                    "stato_epistemico": "VERIFICATO",
+                    "esito_diagnostico": "causa_probabile",
+                    "colore_nodo_ewd496a": "NERO",
+                    "fonte_generazione": "LLM_NEURALE",
+                    "risposta_discorsiva": "The nominal working pressure is 45 bar.",
+                    "risultato": {"risposta_finale_discorsiva": "The nominal working pressure is 45 bar."},
+                    "tripartizione_valori": {"valori_trovati": ["45"], "valori_calcolati": []},
+                    "cifre_non_ancorate": [],
+                    "frammenti_usati": ["Datasheet excerpt: maximum working pressure is 45 bar."],
+                    "tracciabilita_cifre": [
+                        {
+                            "valore": "45",
+                            "unita": "bar",
+                            "stato": "trovato",
+                            "passaggio_fonte": "Datasheet page 1: 45 bar",
+                            "formula": "",
+                        }
+                    ],
+                },
+                "expected": "Found in your documents",
+            },
+            {
+                "name": "ambar_grigio",
+                "esito": {
+                    "semaforo": "AMBAR",
+                    "s_max": 0.58,
+                    "modalita": "AZIONE_SINGOLA_VERIFICABILE",
+                    "modalita_metodo": "VERIFICA_MIRATA",
+                    "stato_epistemico": "VERIFICATO",
+                    "esito_diagnostico": "ipotesi_multiple_aperte",
+                    "colore_nodo_ewd496a": "GRIGIO",
+                    "fonte_generazione": "SINTESI_DETERMINISTICA",
+                    "risposta_discorsiva": "Partial match found; confirm valve setpoint before adjustment.",
+                    "risultato": {"risposta_finale_discorsiva": "Partial match found; confirm valve setpoint before adjustment."},
+                    "tripartizione_valori": {"valori_trovati": [], "valori_calcolati": []},
+                    "cifre_non_ancorate": ["999.00"],
+                    "frammenti_usati": ["Maintenance log excerpt."],
+                    "tracciabilita_cifre": [],
+                },
+                "expected": "Partial match",
+            },
+            {
+                "name": "rojo_stop",
+                "esito": {
+                    "semaforo": "ROJO",
+                    "s_max": 0.12,
+                    "modalita": "RICERCA_PRIMA_DI_AGIRE",
+                    "modalita_metodo": "PIANO_REVERSIBILE",
+                    "stato_epistemico": "NON_VERIFICATO",
+                    "esito_diagnostico": "dati_insufficienti",
+                    "colore_nodo_ewd496a": "GRIGIO",
+                    "fonte_generazione": "SINTESI_DETERMINISTICA",
+                    "risposta_discorsiva": "The requested figure is not present in your uploaded files.",
+                    "risultato": {"risposta_finale_discorsiva": "The requested figure is not present in your uploaded files."},
+                    "tripartizione_valori": {"valori_trovati": [], "valori_calcolati": []},
+                    "cifre_non_ancorate": [],
+                    "frammenti_usati": [],
+                    "tracciabilita_cifre": [],
+                },
+                "expected": "Not found in your documents",
+            },
+            {
+                "name": "errore_strumento",
+                "esito": {
+                    "semaforo": "ROJO",
+                    "s_max": 0.0,
+                    "modalita": "RICERCA_PRIMA_DI_AGIRE",
+                    "modalita_metodo": "VERIFICA_MIRATA",
+                    "stato_epistemico": "ERRORE_STRUMENTO",
+                    "esito_diagnostico": "dati_insufficienti",
+                    "colore_nodo_ewd496a": "GRIGIO",
+                    "dettaglio_errore_strumento": "Scanned PDF contains no readable text layer.",
+                    "risposta_discorsiva": "Unable to read text from the uploaded scan.",
+                    "risultato": {"risposta_finale_discorsiva": "Unable to read text from the uploaded scan."},
+                    "tripartizione_valori": {"valori_trovati": [], "valori_calcolati": []},
+                    "cifre_non_ancorate": [],
+                    "frammenti_usati": [],
+                    "tracciabilita_cifre": [],
+                },
+                "expected": "Could not read file or connect to service",
+            },
+        ]
+
+        for scen in scenarios:
+            at.session_state["ultimo_esito_artigiano"] = scen["esito"]
+            at.session_state["parti_discorso_accumulate"] = [scen["esito"]["risposta_discorsiva"]]
+            at.session_state["fonti_esterne_in_attesa"] = [
+                {
+                    "titolo": "Official Decree 2025",
+                    "url": "https://www.normattiva.it/example",
+                    "data_rilevazione": "2026-12-13T10:00:00Z",
+                    "tier": "FONTE_PRIMARIA",
+                    "motivo_selezione": "Matches missing pressure datum",
+                }
+            ]
+            at.run()
+            assert not at.exception, f"Exception in scenario {scen['name']}: {at.exception}"
+            rendered = _collect_all_rendered_ui_text(at)
+            assert scen["expected"] in rendered
+            assert "Waiting for your confirmation" in rendered
+            for tok in forbidden_jargon:
+                assert tok not in rendered, f"Jargon '{tok}' leaked in scenario {scen['name']}"
+            for claim in forbidden_claims:
+                assert claim not in rendered, f"Forbidden claim '{claim}' leaked in scenario {scen['name']}"
+
+        assert store_pgvector.conta_frammenti_archivio_ram(session_id="default") == 0
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+
+
