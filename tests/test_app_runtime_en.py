@@ -316,7 +316,7 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
         assert len(pending) == 1
         assert pending[0]["tier"] == "FONTE_PRIMARIA"
         warnings_text = "\n".join(w.value for w in at.warning)
-        assert "Gate a 2 Stadi" in warnings_text
+        assert "Waiting for your confirmation" in warnings_text
 
         at.button(key="btn_conferma_fonti_esterne").click()
         at.run()
@@ -328,9 +328,9 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
         assert len(esito_finale.get("tracciabilita_cifre") or []) >= 1
 
         metric_labels = [m.label for m in at.metric]
-        assert "Copertura delle Fonti Recuperate" in metric_labels
-        assert "Stato Epistemico & Metodo" in metric_labels
-        assert "Valori Riscontrati nelle Fonti" in metric_labels
+        assert "Source Coverage" in metric_labels
+        assert "Answer Status" in metric_labels
+        assert "Numbers Check" in metric_labels
         assert len(at.dataframe) >= 1
 
         at.text_area(key="prob_web").set_value("Check hydraulic threshold 45 bar")
@@ -344,10 +344,10 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
             "Step 2 — Paste the web AI response here",
             "The system fails at an invented 999.75 bar threshold.",
         )
-        _click_button_by_label(at, "Step 2 — Audit Response with Tri-Color Write Barrier")
+        _click_button_by_label(at, "Step 2 — Check Numbers in External Response")
         at.run()
         assert not at.exception
-        assert any("GREY Node Blocked" in e.value for e in at.error)
+        assert any("Unverified numbers held back" in e.value for e in at.error)
 
         _set_text_area_by_label(
             at,

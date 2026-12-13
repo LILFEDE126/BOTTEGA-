@@ -246,14 +246,13 @@ if "llm_wiki_voci" not in st.session_state:
     )
 
 PROMPT_TASCHINO_UNIVERSALE = (
-    'Always act with the "Craftsman Method (Strato L + Strato A + Strato D)":\n'
-    "1. HONEST STOP ON MISSING DATA (ROJO Semaphore): If an objective datum is missing, DO NOT guess. "
-    "Reply only with: confirmed facts, the SINGLE missing datum, and what to measure first.\n"
-    "2. ZERO CLUTTER RULE (ZERO MUCCHIO): Never mix multiple hypotheses. Select ONE guiding principle, "
-    "explicitly list discarded hypotheses, state the violated equilibrium, and formulate ONE root cause "
-    "with its practical verification experiment.\n"
-    "3. NUMERIC WRITE BARRIER (STRATO D): Never invent or round numbers, codes, or percentages not present in the source.\n"
-    "4. LANGUAGE: Always reply in the exact same language used by the user (EN, ES, IT, etc.)."
+    "Follow these verification rules strictly:\n"
+    "1. STOP ON MISSING DATA: If an objective fact is missing from the provided sources, DO NOT guess. "
+    "Reply only with confirmed facts, the single missing item, and what to check first.\n"
+    "2. SINGLE CLEAR EXPLANATION: Do not mix unrelated guesses. State one primary rule, "
+    "list ruled-out alternatives clearly, and give one practical verification check.\n"
+    "3. NUMBER CHECKING: Never invent or round numbers, codes, or percentages not present in the sources.\n"
+    "4. LANGUAGE: Always reply in the exact same language used by the user."
 )
 
 DOMINI_DISPONIBILI = ("generale", "tecnico", "normativo")
@@ -262,22 +261,40 @@ PROVIDERS_DISPONIBILI = ("gemini", "groq", "openrouter", "ollama", "deepseek", "
 
 _STILE_EDITORIALE_SOBRIO = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Spectral:ital,wght@0,400;0,600;1,400&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap');
 
+.block-container {
+    padding-top: 2rem;
+    padding-bottom: 2.5rem;
+    max-width: 1180px;
+}
 div[data-testid="stMetricValue"], code, pre {
     font-family: 'IBM Plex Mono', monospace !important;
     font-variant-numeric: tabular-nums;
+}
+div[data-testid="stMetric"] {
+    border: 1px solid rgba(128, 128, 128, 0.24);
+    border-radius: 10px;
+    padding: 0.75rem 1rem;
 }
 blockquote {
     border-left: 3px solid #2F6B5A !important;
     padding-left: 1rem !important;
 }
+.bottega-steps-bar {
+    border: 1px solid rgba(47, 107, 90, 0.35);
+    border-radius: 10px;
+    padding: 0.75rem 1rem;
+    margin-bottom: 1rem;
+    font-size: 0.96rem;
+    line-height: 1.5;
+}
 .bottega-footer-disclaimer {
     text-align: center;
-    font-size: 0.86rem;
-    opacity: 0.82;
+    font-size: 0.88rem;
+    opacity: 0.85;
     margin-top: 2rem;
-    margin-bottom: 0.4rem;
+    margin-bottom: 0.5rem;
     font-variant-numeric: tabular-nums;
 }
 </style>
@@ -467,8 +484,8 @@ def _elabora_file_caricati(
             n_zip = risolutore_artigiano.importa_vault_wiki_zip(
                 raw_bytes, session_id=_ottieni_session_id_ui()
             )
-            st.success(f"Obsidian Vault successfully restored: {n_zip} Markdown files imported!")
-            st.toast(f"Vault ripristinato con successo: {n_zip} file .md!")
+            st.success(f"Knowledge Base archive restored: {n_zip} Markdown files imported.")
+            st.toast(f"Knowledge Base restored: {n_zip} Markdown files imported.")
             nuovi_elaborati_ora += 1
             continue
 
@@ -486,7 +503,7 @@ def _elabora_file_caricati(
                     if voce_r not in voci_wiki_stato:
                         voci_wiki_stato.append(voce_r)
                     risolutore_artigiano.salva_voce_wiki_su_disco(voce_r, session_id=sid_card_up)
-                st.toast(f"Gen III Wiki: {len(voci_ripristinate)} voci ripristinate con successo!")
+                st.toast(f"Knowledge Base: {len(voci_ripristinate)} saved notes restored.")
         if singolo_file.name not in archivio_sess and len(archivio_sess) >= max_documenti:
             st.warning(
                 f"Archive already holds {max_documenti}/{max_documenti} documents. "
@@ -596,7 +613,7 @@ def _salva_testo_incollato_in_archivio(
                 if voce_r not in voci_wiki_stato:
                     voci_wiki_stato.append(voce_r)
                 risolutore_artigiano.salva_voce_wiki_su_disco(voce_r, session_id=sid_card_p)
-            st.toast(f"Gen III Wiki: {len(voci_ripristinate)} voci ripristinate con successo!")
+            st.toast(f"Knowledge Base: {len(voci_ripristinate)} saved notes restored.")
 
     raw_bytes = testo_pulito.encode("utf-8")
     dim_file = len(raw_bytes)
@@ -681,19 +698,19 @@ max_mb = getattr(config, "MAX_MB_PER_RICHIESTA", 200)
 max_bytes = getattr(config, "MAX_BYTES_PER_RICHIESTA", 200 * DIVISORE_MB)
 
 st.set_page_config(
-    page_title="Bottega — Engine & Diagnostic Solver",
+    page_title="Bottega — Document Assistant & Number Checker",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 st.markdown(_STILE_EDITORIALE_SOBRIO, unsafe_allow_html=True)
-st.title("Bottega — Engine & Diagnostic Solver")
+st.title("Bottega — Document Assistant")
 st.caption(
-    "Multilingual Input Enabled: Write in English, Español, Italiano or any language — "
-    "cross-lingual retrieval and 3-Layer Verification (Strato L · Strato A · Strato D) are automatic."
+    "Ask questions about your documents in English, Spanish, Italian, or any language. "
+    "Answers are checked against your files, and unconfirmed numbers are held back."
 )
 
 with st.sidebar:
-    st.header("1. AI Engine (Local or Free Cloud)")
+    st.header("1. AI Provider")
     provider_cfg = getattr(config, "LLM_PROVIDER", "gemini")
     idx_provider_default = (
         PROVIDERS_DISPONIBILI.index(provider_cfg)
@@ -704,7 +721,7 @@ with st.sidebar:
         "Select AI Provider:",
         PROVIDERS_DISPONIBILI,
         index=idx_provider_default,
-        help="Select local Ollama or a Cloud API provider using your own configured API key (zero silent fallback across providers).",
+        help="Choose local Ollama or a Cloud API provider with your own API key (never switches providers silently).",
     )
     fn_risolvi_chiave = getattr(config, "risolvi_chiave_api", None)
     chiave_dedicata = (
@@ -716,12 +733,12 @@ with st.sidebar:
     model_ui = ""
     if provider_ui != "ollama":
         if chiave_dedicata:
-            st.success(f"Configured {provider_ui.upper()} API Key active (from env/secrets).")
+            st.success(f"{provider_ui.upper()} API key active from environment settings.")
             with st.expander("Optional: Override API Key or Model"):
                 api_key_ui = st.text_input(
                     f"Custom API Key ({provider_ui.upper()}):",
                     type="password",
-                    help="Leave blank to use the configured environment/secret key.",
+                    help="Leave blank to use your configured environment key.",
                 )
                 model_ui = st.text_input(
                     "Model (optional, press Enter for default):",
@@ -729,13 +746,13 @@ with st.sidebar:
                 )
         else:
             st.warning(
-                f"No dedicated {provider_ui.upper()} API key configured. "
+                f"No {provider_ui.upper()} API key configured yet. "
                 f"Enter your {provider_ui.upper()} key below or switch to local Ollama."
             )
             api_key_ui = st.text_input(
                 f"{provider_ui.upper()} API Key:",
                 type="password",
-                help=f"Enter your dedicated {provider_ui.upper()} API key (stored only in this browser session).",
+                help=f"Enter your {provider_ui.upper()} API key (kept only for this browser session).",
             )
             model_ui = st.text_input(
                 "Model (optional, press Enter for default):",
@@ -743,20 +760,20 @@ with st.sidebar:
             )
     else:
         st.info(
-            "Local Ollama mode (127.0.0.1:11434) — 100% local execution, zero silent fallback to external cloud providers."
+            "Local Ollama mode (127.0.0.1:11434) — runs locally with zero data sent to external cloud providers."
         )
 
     st.divider()
-    st.header("2. Document & PDF Archive")
+    st.header("2. Your Documents")
     if not store_pgvector.e_postgres_locale_attivo():
-        st.info("🔒 Web Ephemeral RAM Mode: Zero data saved on server. Reloading the page wipes all data.")
+        st.info("Web Ephemeral RAM Mode: files stay only in temporary session memory and are cleared on page reload.")
     else:
-        st.success("🗄️ Local Client PostgreSQL Mode: Data stored exclusively in your local database.")
+        st.success("Local PostgreSQL Mode: documents are stored exclusively in your local database.")
     dominio_doc = st.selectbox(
-        "Target Domain:",
+        "Document Category:",
         DOMINI_DISPONIBILI,
         key="dom_upload",
-        help="Assigns a domain label (generale = Strato L, tecnico = Strato A, normativo = Strato D) to uploaded fragments.",
+        help="Optional category label for organizing uploaded documents (generale, tecnico, normativo).",
     )
     if "documenti_archivio_sessione" not in st.session_state:
         st.session_state["documenti_archivio_sessione"] = {}
@@ -768,14 +785,14 @@ with st.sidebar:
     )
     clic_salva = st.button("Save to Archive")
 
-    with st.expander("📱 Direct Phone & Tablet File Reader (or Paste Text)"):
-        st.caption("Reads PDF and text files directly in your phone or tablet memory, bypassing mobile browser upload limitations.")
+    with st.expander("Phone / Tablet File Reader or Paste Text"):
+        st.caption("Reads PDF and text files directly on your device, or lets you paste text manually.")
         st.components.v1.html(_HTML_JS_ZERO_AXIOS, height=135)
         titolo_mobile = st.text_input(
             "Document Title:",
             value="Mobile_Document.pdf",
             key="titolo_mobile_doc",
-            help="Title assigned to the document read from phone or pasted.",
+            help="Name used to identify this document in your session.",
         )
         testo_mobile = st.text_area(
             "Document Text to Save in Archive:",
@@ -783,7 +800,7 @@ with st.sidebar:
             height=100,
             placeholder="Text extracted from your file will appear here automatically, or you can paste it manually...",
         )
-        if st.button("💾 Save Document to Knowledge Base", type="primary", key="btn_salva_mobile"):
+        if st.button("Save Document to Knowledge Base", type="primary", key="btn_salva_mobile"):
             if _salva_testo_incollato_in_archivio(
                 titolo_mobile,
                 testo_mobile,
@@ -795,14 +812,14 @@ with st.sidebar:
                 st.rerun()
 
     if files_caricati:
-        with st.spinner(" Analisi e indicizzazione documenti (OCR automatico attivo per PDF scansionati)..."):
+        with st.spinner("Reading and indexing your documents..."):
             nuovi_sb = _elabora_file_caricati(
                 files_caricati, dominio_doc, max_docs, max_mb, max_bytes
             )
         if nuovi_sb > 0:
-            st.success(f"✅ Saved {nuovi_sb} new fragment(s) into memory.")
+            st.success(f"Saved {nuovi_sb} new document section(s) into memory.")
         if clic_salva and nuovi_sb == 0 and st.session_state.get("documenti_archivio_sessione"):
-            st.toast("All uploaded documents are already indexed and active in the Archive!")
+            st.toast("All uploaded documents are already loaded and ready.")
 
     archivio_attivo = st.session_state.get("documenti_archivio_sessione", {})
     if archivio_attivo:
@@ -813,15 +830,15 @@ with st.sidebar:
         )
         tot_mb = sum(voce_att["size_bytes"] for voce_att in archivio_attivo.values()) / DIVISORE_MB
         st.success(
-            f"Active Archive: {tot_docs}/{max_docs} documents indexed "
-            f"({tot_frammenti} unique fragments in memory, {tot_mb:.2f} MB / {max_mb} MB)."
+            f"Loaded Documents: {tot_docs}/{max_docs} files ready "
+            f"({tot_frammenti} sections in memory, {tot_mb:.2f} MB / {max_mb} MB)."
         )
         with st.expander(f"Loaded Documents ({tot_docs}/{max_docs})"):
             for idx_d, (nome_d, meta_d) in enumerate(archivio_attivo.items(), start=1):
                 n_new = meta_d.get("n_nuovi", meta_d["n_frammenti"])
-                nota_dup = " [duplicate deduplicated]" if (n_new == 0 and meta_d["n_frammenti"] > 0) else ""
+                nota_dup = " [already indexed]" if (n_new == 0 and meta_d["n_frammenti"] > 0) else ""
                 st.caption(
-                    f"{idx_d}. {nome_d} — {n_new} new / {meta_d['n_frammenti']} fragments{nota_dup} "
+                    f"{idx_d}. {nome_d} — {n_new} new / {meta_d['n_frammenti']} sections{nota_dup} "
                     f"({meta_d['dominio']}, {meta_d['size_bytes'] / DIVISORE_MB:.2f} MB)"
                 )
             if st.button("Clear All Uploaded Documents"):
@@ -841,9 +858,8 @@ if archivio_centrale:
     )
     tot_mb_c = sum(voce_c["size_bytes"] for voce_c in archivio_centrale.values()) / DIVISORE_MB
     st.success(
-        f"Active Archive: {tot_docs_c}/{max_docs} documents indexed "
-        f"({tot_frammenti_c} unique fragments in memory, {tot_mb_c:.2f} MB / {max_mb} MB). "
-        "Ready for automated diagnostic solving."
+        f"Documents ready: {tot_docs_c}/{max_docs} files loaded "
+        f"({tot_frammenti_c} sections in memory, {tot_mb_c:.2f} MB / {max_mb} MB)."
     )
 
 
@@ -870,35 +886,43 @@ def _cercatore_cascata_ui(query_ricerca: str):
 
 
 tab_artigiano, tab_wiki, tab_ponte_web, tab_codice = st.tabs([
-    "🔍 1. Ask Your Documents & Second Brain",
-    "📚 2. Knowledge Wiki & Visual Map",
-    "🛡️ 3. Fact-Check External AI",
-    "⚙️ 4. Python Code & Math Inspector",
+    "1. Ask Your Documents",
+    "2. Knowledge Base",
+    "3. Check External AI",
+    "4. Code & Math Inspector",
 ])
 
 with tab_artigiano:
+    st.markdown(
+        '<div class="bottega-steps-bar">'
+        "<strong>1. Add your documents</strong> in the left sidebar &nbsp;&rarr;&nbsp; "
+        "<strong>2. Ask a question</strong> below &nbsp;&rarr;&nbsp; "
+        "<strong>3. Review the answer and checked numbers.</strong>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
     problema_testo = st.text_area(
-        "Ask any question about your uploaded documents (in English, Italiano, Español, or any language):",
+        "Ask any question about your uploaded documents (in English, Italian, Spanish, or any language):",
         height=ALTEZZA_TEXTAREA_UI,
-        placeholder="Ask a question or describe a problem based on your documents...",
+        placeholder="Type your question here...",
     )
     col_dom, col_escl = st.columns([1, 2])
     with col_dom:
         dominio_scelto = st.selectbox(
-            "Guiding Domain:",
+            "Priority Category:",
             DOMINI_DISPONIBILI,
-            help="Prioritizes fragments saved in this domain (generale = Strato L, tecnico = Strato A, normativo = Strato D) while still searching all loaded documents.",
+            help="Prioritizes documents saved under this category while still searching all loaded files.",
         )
         cerca_fuori = st.checkbox(
-            "Enable cascading external search (Handbook -> AI Web Search -> DuckDuckGo/Wikipedia) on ROJO Semaphore",
+            "Allow optional external reference search if the answer is not found in your documents",
             value=False,
         )
     with col_escl:
         ipotesi_escluse_testo = st.text_area(
-            "Hypotheses already falsified in the field (one per line, optional - Binary Search):",
+            "Possibilities already ruled out (one per line, optional):",
             height=ALTEZZA_ESCLUSIONI_UI,
-            placeholder="Optional: enter hypotheses or causes already ruled out (one per line)...",
-            help="Any hypothesis entered here is strictly forbidden as the root cause and will be isolated in Point 6 as [Falsified in the field].",
+            placeholder="Optional: list causes or options you have already checked and ruled out...",
+            help="Any item listed here will be excluded as a proposed cause.",
         )
 
     clic_risolvi = st.button("Get Verified Answer", type="primary")
@@ -906,7 +930,7 @@ with tab_artigiano:
     if clic_risolvi:
         testo_input_effettivo = problema_testo.strip()
         if not testo_input_effettivo:
-            st.warning("Please enter a question or problem description first.")
+            st.warning("Please enter a question first.")
         else:
             lista_escluse = [
                 riga.strip() for riga in ipotesi_escluse_testo.splitlines() if riga.strip()
@@ -914,7 +938,7 @@ with tab_artigiano:
             cercatore_fn = _cercatore_cascata_ui if cerca_fuori else None
             e_continua = risolutore_artigiano.e_richiesta_continua(testo_input_effettivo)
             try:
-                with st.spinner("Evaluating Guarded Semaphore, RRF Retrieval and Write Barrier (Strato L · A · D)..."):
+                with st.spinner("Searching your documents and checking cited numbers..."):
                     sid_ui = _ottieni_session_id_ui()
                     if e_continua:
                         esito = risolutore_artigiano.risolvi_da_artigiano(
@@ -980,25 +1004,28 @@ with tab_artigiano:
                 )
                 st.error(
                     logging_bottega.redigi_segreti_testo(
-                        f"Error during diagnostic execution ({provider_ui}): {err}"
+                        f"Could not complete the request ({provider_ui}): {err}"
                     )
                 )
 
     fonti_attesa = st.session_state.get("fonti_esterne_in_attesa") or []
     if fonti_attesa:
-        st.warning("Fonti esterne candidate in attesa di conferma esplicita (Gate a 2 Stadi).")
+        st.warning(
+            f"{_formatta_tier_fonte_ui('', 'IN_ATTESA_CONFERMA')}: "
+            "review these external sources before including them in the answer."
+        )
         righe_fonti_ui = [
             {
-                "Titolo": str(f.get("titolo", "")),
+                "Title": str(f.get("titolo", "")),
                 "URL": str(f.get("url", "")),
-                "Data": str(f.get("data_rilevazione", "")),
-                "Tier": str(f.get("tier", "WEB_GENERICO")),
-                "Motivo": str(f.get("motivo_selezione", "")),
+                "Date": str(f.get("data_rilevazione", "")),
+                "Source Type": _formatta_tier_fonte_ui(str(f.get("tier", ""))),
+                "Selection Note": str(f.get("motivo_selezione", "")),
             }
             for f in fonti_attesa
         ]
         st.dataframe(righe_fonti_ui, use_container_width=True, hide_index=True)
-        if st.button("Conferma e usa queste fonti esterne", type="primary", key="btn_conferma_fonti_esterne"):
+        if st.button("Confirm and use these external sources", type="primary", key="btn_conferma_fonti_esterne"):
             ctx_conf = st.session_state.get("contesto_conferma_esterna") or {}
             esito_conf = risolutore_artigiano.risolvi_da_artigiano(
                 str(ctx_conf.get("problema") or problema_testo.strip()),
@@ -1026,42 +1053,49 @@ with tab_artigiano:
     if esito:
         stato_ep = str(esito.get("stato_epistemico") or "VERIFICATO").upper()
         mod_metodo = str(esito.get("modalita_metodo") or "RISPOSTA_DIRETTA").upper()
+        esito_diag = str(esito.get("esito_diagnostico") or "")
         sem_corrente = str(esito.get("semaforo") or "ROJO").upper()
         usa_web_est = bool(esito.get("ricerca_esterna_eseguita"))
+        pct_copertura = int(round(float(esito.get("s_max", 0.0)) * 100))
+
+        info_copertura = _formatta_stato_copertura_ui(sem_corrente, stato_ep)
+        info_audit = _formatta_modalita_audit_ui(mod_metodo, esito_diag)
+        n_nonv = len(esito.get("cifre_non_ancorate") or [])
+        info_cifre = _formatta_stato_cifre_ui(
+            str(esito.get("colore_nodo_ewd496a") or ""), n_nonv
+        )
 
         if stato_ep == "ERRORE_STRUMENTO":
-            etichetta_copertura = "Errore Tecnico Strumento"
-        elif sem_corrente == "VERDE":
-            etichetta_copertura = f"Alta ({int(round(float(esito['s_max']) * 100))}%)"
-        elif sem_corrente == "AMBAR":
-            etichetta_copertura = f"Parziale — Copertura Incerta ({int(round(float(esito['s_max']) * 100))}%)"
+            valore_metrica_copertura = info_copertura["badge"]
         else:
-            etichetta_copertura = f"Insufficiente ({int(round(float(esito['s_max']) * 100))}%)"
+            valore_metrica_copertura = f"{info_copertura['badge']} ({pct_copertura}%)"
 
         if stato_ep == "ERRORE_STRUMENTO":
-            etichetta_stato = "Errore Tecnico Strumento"
+            valore_metrica_stato = info_copertura["badge"]
         elif esito.get("modalita") == "RICERCA_PRIMA_DI_AGIRE":
-            etichetta_stato = "Stop Onesto — Dato Assente"
+            valore_metrica_stato = "Not found — stopped"
         elif usa_web_est:
-            etichetta_stato = f"Fonti Esterne Opt-In ({mod_metodo})"
-        elif sem_corrente == "AMBAR":
-            etichetta_stato = f"Copertura Parziale ({mod_metodo})"
+            primo_tier = (
+                (esito.get("fonti_esterne_candidate") or [{}])[0].get("tier", "FONTE_WEB_ESTERNA")
+                if esito.get("fonti_esterne_candidate")
+                else "FONTE_WEB_ESTERNA"
+            )
+            valore_metrica_stato = _formatta_tier_fonte_ui(str(primo_tier))
         else:
-            etichetta_stato = f"Documenti Utente ({mod_metodo})"
+            valore_metrica_stato = f"Your Documents ({info_audit['modalita']})"
 
         trip_ui = esito.get("tripartizione_valori") or {}
         n_trov = len(trip_ui.get("valori_trovati") or [])
         n_calc = len(trip_ui.get("valori_calcolati") or [])
-        n_nonv = len(esito.get("cifre_non_ancorate") or [])
-        if esito.get("colore_nodo_ewd496a") == "NERO" and n_nonv == 0:
-            etichetta_valori = f"Trovati ({n_trov}) / Calcolati ({n_calc})"
+        if info_cifre["badge"] == "Checked":
+            valore_metrica_cifre = f"Checked ({n_trov} found, {n_calc} calculated)"
         else:
-            etichetta_valori = f"Non Riscontrati / Bloccati ({max(1, n_nonv)})"
+            valore_metrica_cifre = info_cifre["badge"]
 
         m1, m2, m3 = st.columns(3)
-        m1.metric("Copertura delle Fonti Recuperate", etichetta_copertura)
-        m2.metric("Stato Epistemico & Metodo", etichetta_stato)
-        m3.metric("Valori Riscontrati nelle Fonti", etichetta_valori)
+        m1.metric("Source Coverage", valore_metrica_copertura)
+        m2.metric("Answer Status", valore_metrica_stato)
+        m3.metric("Numbers Check", valore_metrica_cifre)
 
         parti_acc = st.session_state.get("parti_discorso_accumulate", [])
         if parti_acc:
@@ -1075,44 +1109,42 @@ with tab_artigiano:
             discorso_completo = risolutore_artigiano.rimuovi_coda_audit_6_punti(testo_base) or testo_base
 
         if esito.get("fonte_generazione") == "LLM_NEURALE":
-            st.caption("🧠 Generazione Neurale LLM attiva (verificata da Strato L · A · D)")
+            st.caption("Generated by AI model and checked against your source documents.")
         elif esito.get("fonte_generazione") == "SINTESI_DETERMINISTICA":
-            st.caption("⚙️ Sintesi Deterministica Locale attiva (modalita offline/fallback)")
+            st.caption("Generated by local offline summary.")
 
         if stato_ep == "ERRORE_STRUMENTO":
-            st.markdown("### Esito: Errore Tecnico Strumento (Nessuna Ipotesi Inventata)")
+            st.markdown(f"### {info_copertura['titolo']}")
+            st.caption(info_copertura["sottotitolo"])
             if esito.get("dettaglio_errore_strumento"):
-                st.warning(f"Dettaglio tecnico: {esito['dettaglio_errore_strumento']}")
+                st.warning(
+                    logging_bottega.redigi_segreti_testo(
+                        f"Technical detail: {esito['dettaglio_errore_strumento']}"
+                    )
+                )
         elif usa_web_est:
-            st.markdown("### Risposta con Fonti Esterne (Prontuario / Pagine Web Opt-In)")
-            st.caption("Origine: ricerca esterna attivata esplicitamente dall'utente (separata dai Documenti Utente).")
-        elif sem_corrente == "AMBAR":
-            st.markdown("### Risposta a Copertura Parziale (Verifica Mirata Consigliata)")
+            st.markdown("### Answer Using Confirmed External Sources")
+            st.caption("Origin: optional external reference search explicitly confirmed by you.")
         else:
-            st.markdown("### Risposta dai Documenti Utente")
-        st.markdown(discorso_completo)
+            st.markdown(f"### {info_copertura['titolo']}")
+            st.caption(info_copertura["sottotitolo"])
+
+        if discorso_completo:
+            st.markdown(discorso_completo)
+        st.caption(f"{info_cifre['titolo']}: {info_cifre['sottotitolo']}")
 
         tabella_cifre = esito.get("tracciabilita_cifre") or []
         if tabella_cifre:
-            st.markdown("#### 🔍 Tracciabilita Cifra-per-Cifra")
-            righe_tracciabilita_ui = [
-                {
-                    "Valore": str(r.get("valore", "")),
-                    "Stato": str(r.get("stato", "")),
-                    "Unita": str(r.get("unita", "")),
-                    "Fonte e Passaggio": str(r.get("passaggio_fonte", "")),
-                    "Formula": str(r.get("formula", "")),
-                }
-                for r in tabella_cifre
-            ]
+            st.markdown("#### Checked Numbers Breakdown")
+            righe_tracciabilita_ui = _formatta_tabella_tracciabilita_ui(tabella_cifre)
             st.dataframe(righe_tracciabilita_ui, use_container_width=True, hide_index=True)
 
         if risolutore_artigiano.ha_pagine_continua_in_sospeso(
             dominio_scelto, session_id=_ottieni_session_id_ui()
         ):
-            st.info("📖 More content available for this topic: click the button below (or type 'continua') to continue the explanation.")
-            if st.button("➡️ Continue Reading — Next Part ('continua')", type="primary", key="btn_continua_sotto"):
-                with st.spinner("Retrieving next part..."):
+            st.info("More content is available for this answer. Click below to read the next section.")
+            if st.button("Continue Reading — Next Part", type="primary", key="btn_continua_sotto"):
+                with st.spinner("Loading next section..."):
                     esito_cont = risolutore_artigiano.risolvi_da_artigiano(
                         "continua",
                         dominio=dominio_scelto,
@@ -1129,7 +1161,7 @@ with tab_artigiano:
                     st.session_state["ultimo_esito_artigiano"] = esito_orig if esito_orig is not None else esito_cont
                     st.rerun()
 
-        st.markdown("#### 🗺️ Visual Step-by-Step Summary")
+        st.markdown("#### Visual Summary")
         st.graphviz_chart(
             risolutore_artigiano.costruisci_diagramma_flusso_risposta_dot(
                 st.session_state.get("ultima_domanda_artigiano", problema_testo),
@@ -1137,26 +1169,35 @@ with tab_artigiano:
             )
         )
 
-        with st.expander("🔬 Technical Audit & Step-by-Step Verification Details (Strato L · A · D)"):
-            testo_completo_diagnostica = risolutore_artigiano.formatta_risposta_artigiano_leggibile(
-                esito.get("risultato", {}),
-                esito.get("modalita", "AZIONE_SINGOLA_VERIFICABILE"),
-                lingua=esito.get("lingua", "it"),
+        with st.expander("Technical Audit Details", expanded=False):
+            st.markdown(
+                f"- **Coverage score:** {pct_copertura}% ({info_copertura['badge']})\n"
+                f"- **Answer mode:** {info_audit['modalita']}\n"
+                f"- **Diagnostic outcome:** {info_audit['esito']}\n"
+                f"- **Numbers check:** {info_cifre['titolo']}\n"
+                f"- **Session ID:** `{_ottieni_session_id_ui()}`"
             )
-            st.markdown("#### Full Step-by-Step Diagnostic Report")
-            st.markdown(testo_completo_diagnostica)
             if esito.get("frammenti_usati"):
-                st.markdown("#### Grounded Fragments from Your Files")
+                st.markdown("#### Source Excerpts Used")
                 for idx_f, testo_f in enumerate(esito["frammenti_usati"], start=1):
-                    st.markdown(f"**Fragment {idx_f}:**\n> {testo_f}")
-            st.markdown("#### JSON Audit Data")
-            st.json(esito["risultato"])
+                    st.markdown(f"**Excerpt {idx_f}:**\n> {testo_f}")
             if esito.get("cifre_non_ancorate"):
-                st.warning(f"Ungrounded figures flagged by Write Barrier: {esito['cifre_non_ancorate']}")
+                st.warning(
+                    f"Unverified numbers held back: {', '.join(str(c) for c in esito['cifre_non_ancorate'])}"
+                )
+            st.json({
+                "Coverage score": f"{pct_copertura}%",
+                "Source status": info_copertura["badge"],
+                "Answer mode": info_audit["modalita"],
+                "Diagnostic outcome": info_audit["esito"],
+                "Numbers check": info_cifre["badge"],
+                "Session ID": _ottieni_session_id_ui(),
+                "Source excerpts count": len(esito.get("frammenti_usati") or []),
+            })
 
 with tab_wiki:
-    st.subheader("📚 Second Brain Knowledge Vault (Obsidian & K. Pattern)")
-    st.caption("Multi-file Markdown knowledge vault with bidirectional [[wikilinks]], live graph navigation, Marp presentations and 1-click Obsidian export.")
+    st.subheader("Knowledge Base & Visual Map")
+    st.caption("Organizes your uploaded files and saved answers into linked Markdown notes with 1-click export.")
 
     sid_wiki = _ottieni_session_id_ui()
     modalita_vault_ram = not store_pgvector.e_postgres_locale_attivo()
@@ -1180,17 +1221,16 @@ with tab_wiki:
 
     b1, b2, b3, b4 = st.columns(4)
     with b1:
-        if st.button("🔍 Run Wiki Health Check (Lint)", key="btn_lint_wiki_tab"):
+        if st.button("Check Links & Repair Notes", key="btn_lint_wiki_tab"):
             esito_lint = risolutore_artigiano.esegui_lint_wiki(radice_vault, session_id=sid_wiki)
             st.success(
-                f"Health Status: {esito_lint['stato_salute']} | "
+                f"Check complete | "
                 f"Total Pages: {esito_lint['pagine_totali']} | "
-                f"Orphans Repaired: {esito_lint['orfani_riparati']} | "
-                f"Links Added: {esito_lint['link_aggiunti']}"
+                f"Repaired Links: {esito_lint['orfani_riparati']}"
             )
             st.rerun()
     with b2:
-        if st.button("🎞️ Generate 5-Slide Presentation (MARP)", key="btn_marp_slides_tab"):
+        if st.button("Create 5-Slide Summary", key="btn_marp_slides_tab"):
             ult_prob = st.session_state.get(
                 "ultima_domanda_artigiano", "Bottega Executive Presentation"
             )
@@ -1198,20 +1238,20 @@ with tab_wiki:
                 "semaforo": "VERDE",
                 "s_max": 1.0,
                 "colore_nodo_ewd496a": "NERO",
-                "risultato": {"principio_guida_unico": "Bottega L. LLM Wiki"},
-                "risposta_discorsiva": "Executive summary generated from Knowledge Vault.",
+                "risultato": {"principio_guida_unico": "Bottega Knowledge Base"},
+                "risposta_discorsiva": "Executive summary generated from Knowledge Base.",
             }
             testo_marp, path_marp = risolutore_artigiano.genera_presentazione_marp(
                 ult_prob, ult_esito, radice_vault, session_id=sid_wiki
             )
             st.session_state["ultimo_marp_testo"] = testo_marp
             st.session_state["ultimo_marp_nome"] = path_marp.name
-            st.success(f"Marp Presentation created: {path_marp.name}")
+            st.success(f"Slide summary created: {path_marp.name}")
 
     with b3:
         dati_zip = risolutore_artigiano.esporta_vault_wiki_zip(radice_vault, session_id=sid_wiki)
         st.download_button(
-            "📦 Download Full Obsidian Vault (.zip)",
+            "Download Full Knowledge Base (.zip)",
             data=dati_zip,
             file_name="bottega_obsidian_vault.zip",
             mime="application/zip",
@@ -1219,7 +1259,7 @@ with tab_wiki:
         )
 
     with b4:
-        if st.button("🗑️ Reset Wiki Vault", key="btn_reset_vault"):
+        if st.button("Reset Knowledge Base", key="btn_reset_vault"):
             if modalita_vault_ram:
                 risolutore_artigiano.svuota_vault_ram(session_id=sid_wiki)
             elif radice_vault is not None:
@@ -1233,12 +1273,12 @@ with tab_wiki:
                             except OSError:
                                 pass
                 risolutore_artigiano.inizializza_vault_wiki(radice_vault, session_id=sid_wiki)
-            st.success("Wiki Vault reset successfully!")
+            st.success("Knowledge Base cleared.")
             st.rerun()
 
     if "ultimo_marp_testo" in st.session_state:
         st.download_button(
-            f"💾 Download Generated Presentation ({st.session_state.get('ultimo_marp_nome', 'slides.md')})",
+            f"Download Slide Summary ({st.session_state.get('ultimo_marp_nome', 'slides.md')})",
             data=st.session_state["ultimo_marp_testo"].encode("utf-8"),
             file_name=st.session_state.get("ultimo_marp_nome", "presentation_marp.md"),
             mime="text/markdown",
@@ -1273,30 +1313,29 @@ with tab_wiki:
         st.info("No pages in the Knowledge Vault yet. Upload documents or ask questions to populate it.")
 
 with tab_ponte_web:
-    st.subheader("Zero-API Mode: Generate a Grounded Prompt & Audit External AI Responses")
+    st.subheader("Zero-API Mode: Prepare a Prompt & Check External AI Answers")
     st.markdown(
-        "Use this section to combine **Bottega's local RAG retrieval and Strato D Decimal Write-Barrier** "
-        "with any external web AI chat (ChatGPT, DeepSeek, Claude, Gemini) at **zero API cost**. "
-        "**Nothing from an external AI is ever trusted blindly**: in Step 2, Bottega audits every single "
-        "number and percentage before certifying it."
+        "Use this tab to combine your local document excerpts with any external web AI chat "
+        "(ChatGPT, DeepSeek, Claude, Gemini) at **zero API cost**. "
+        "In Step 2, paste the external reply below so Bottega checks every number and percentage against your sources."
     )
-    with st.expander("Universal Pocket Prompt (Copy & paste into any web AI Custom Instructions)"):
+    with st.expander("Universal Instructions (Copy & paste into any web AI)"):
         st.code(PROMPT_TASCHINO_UNIVERSALE, language="markdown")
 
     problema_web = st.text_area(
-        "Problem to solve via Free Web Bridge (in English, Español, Italiano, etc.):",
+        "Question to prepare for an external web AI:",
         key="prob_web",
         height=ALTEZZA_TEXTAREA_UI,
-        placeholder="Write the question or problem you want to solve with grounded fragments...",
+        placeholder="Write the question you want to ask using excerpts from your documents...",
     )
     escluse_web = st.text_input(
-        "Hypotheses already falsified in the field (comma-separated, optional):",
-        placeholder="Optional: comma-separated hypotheses already ruled out...",
+        "Options already ruled out (comma-separated, optional):",
+        placeholder="Optional: comma-separated items already checked...",
     )
 
-    if st.button("Step 1 — Generate Grounded Prompt (Strato L + Strato A + Strato D)"):
+    if st.button("Step 1 — Generate Grounded Prompt"):
         if not problema_web.strip():
-            st.warning("Please enter a problem first.")
+            st.warning("Please enter a question first.")
         else:
             lista_escl_w = [voce_w.strip() for voce_w in escluse_web.split(",") if voce_w.strip()]
             query_tradotta_w = client_ollama.traduci_query_per_ricerca(problema_web)
@@ -1327,16 +1366,16 @@ with tab_ponte_web:
                 [problema_web] + [f"{tit_b}: {cont_b}" for tit_b, cont_b in blocchi_trovati]
             )
             st.session_state["ultimo_problema_web"] = problema_web
-            st.info("Copy the prompt below and paste it into ChatGPT, DeepSeek, Claude or Gemini:")
+            st.info("Copy the prompt below and paste it into ChatGPT, DeepSeek, Claude, or Gemini:")
             st.code(prompt_pronto, language="markdown")
 
     st.divider()
     risposta_incollata = st.text_area(
-        "Step 2 — Paste the web AI response here to subject it to Strato D Critical Audit (Tri-Color Write Barrier):",
+        "Step 2 — Paste the web AI response here to check every number against your sources:",
         height=ALTEZZA_AUDIT_WEB_UI,
-        placeholder="Paste the response obtained from the external web AI here...",
+        placeholder="Paste the response from your external web AI here...",
     )
-    if st.button("Step 2 — Audit Response with Tri-Color Write Barrier (Strato D)"):
+    if st.button("Step 2 — Check Numbers in External Response"):
         if not risposta_incollata.strip():
             st.warning("Paste the web AI response first.")
         else:
@@ -1357,27 +1396,28 @@ with tab_ponte_web:
 
     audit_corrente = st.session_state.get("ultimo_audit_web")
     if audit_corrente and risposta_incollata.strip() == audit_corrente.get("testo"):
+        info_cifre_web = _formatta_stato_cifre_ui(
+            audit_corrente["colore"], len(audit_corrente.get("orfane") or [])
+        )
         if audit_corrente["colore"] == "NERO" and audit_corrente["pct_ok"]:
-            st.success(
-                "Numeric Check Passed (Node NERO): All figures and percentages match the source context (Decimal ROUND_HALF_UP)."
-            )
-            if st.button("Optional: Save Verified Response to Volatile Session Memory"):
+            st.success(f"{info_cifre_web['titolo']}: {info_cifre_web['sottotitolo']}")
+            if st.button("Optional: Save Checked Response to Session Memory"):
                 titolo_audit = grounding_numerico.tronca_senza_spezzare_parola(
                     audit_corrente["problema"], 50
                 )
                 n_salvati_web = store_pgvector.incasella_e_salva(
                     "generale",
-                    f"Verified Web Bridge Audit: {titolo_audit}",
-                    [("Verified Response", audit_corrente["testo"])],
+                    f"Checked External Answer: {titolo_audit}",
+                    [("Checked Response", audit_corrente["testo"])],
                     session_id=_ottieni_session_id_ui(),
                 )
-                st.toast(f"Saved {n_salvati_web} certified fragment(s) to volatile session memory!")
+                st.toast(f"Saved {n_salvati_web} checked section(s) to session memory.")
         else:
             st.error(
                 logging_bottega.redigi_segreti_testo(
-                    f"GREY Node Blocked by Strato D Write Barrier! Ungrounded/invented numbers detected: "
-                    f"{audit_corrente['orfane']} | Percentages preserved: {audit_corrente['pct_ok']}. "
-                    "This response is rejected and CANNOT be saved into session memory."
+                    f"{info_cifre_web['titolo']}: unconfirmed figures detected "
+                    f"({audit_corrente['orfane']}) | percentages matched: {audit_corrente['pct_ok']}. "
+                    "This reply was held back and will not be saved to session memory."
                 )
             )
 
@@ -1408,7 +1448,7 @@ with tab_codice:
                     st.error(logging_bottega.redigi_segreti_testo(f"Syntax error at line {err.lineno}: {err.msg}"))
 
     with col2:
-        if st.button("4B. Run Full 3-Layer Cascade (AST + RRF RAG + Strato L / A / D)", type="primary"):
+        if st.button("4B. Run Full Code Review & Document Cross-Check", type="primary"):
             if not codice_incollato.strip():
                 st.warning("Please enter Python code first.")
             else:
@@ -1422,13 +1462,13 @@ with tab_codice:
                     tmp_path = Path(tmpdir) / "codice_analizzato.py"
                     tmp_path.write_text(codice_incollato, encoding="utf-8")
                     try:
-                        with st.spinner("Running AST, Hybrid RRF RAG and 3-Layer Cascade (Strato L -> Strato A -> Strato D)..."):
+                        with st.spinner("Running code structure analysis and document cross-check..."):
                             referto = cascata_strutturata.esegui_cascata(str(tmp_path), llm_fn=llm_selezionato_fn)
                         st.markdown(referto)
                         st.download_button(
                             "Download Markdown Report",
                             referto,
-                            file_name="referto_bottega.md",
+                            file_name="bottega_code_report.md",
                             mime="text/markdown",
                         )
                     except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
@@ -1437,14 +1477,15 @@ with tab_codice:
                         )
                         st.error(
                             logging_bottega.redigi_segreti_testo(
-                                f"Error during cascade execution ({provider_ui}): {err}"
+                                f"Error during code review ({provider_ui}): {err}"
                             )
                         )
 
     st.markdown("---")
-    st.markdown("### 🧮 4C. Python-First Scanned PDF & Amortization Table Auditor (Strato L · A · D)")
+    st.markdown("### 4C. Financial Schedule & Amortization Table Checker")
     st.caption(
-        "Python Decimal runs first: inspects all pages, checks every amortization installment row (Q_cap + Q_int = Rata, residual debt descent, monthly interest on residual debt) and recalculates actuarial IRR/TAN/TAEG via 60-step bisection before passing the verified math ledger to the LLM."
+        "Runs exact decimal math first: inspects installment rows, checks principal + interest sums, "
+        "residual balance progression, and recalculates effective annual rates before AI commentary."
     )
     archivio_per_audit = st.session_state.get("documenti_archivio_sessione", {})
     opzioni_doc_audit = ["(Upload a PDF file directly below)"] + list(archivio_per_audit.keys())
@@ -1455,7 +1496,7 @@ with tab_codice:
         key="sel_doc_audit_4c",
     )
     file_pdf_audit_4c = st.file_uploader(
-        "Or upload a Scanned Financial/Amortization PDF directly for Python-First Math Audit:",
+        "Or upload a financial or amortization PDF directly for decimal verification:",
         type=["pdf", "txt", "md", "csv"],
         key="up_pdf_audit_4c",
     )
@@ -1465,7 +1506,7 @@ with tab_codice:
         placeholder="Write here...",
         key="q_audit_4c",
     )
-    if st.button("🧮 Run Python-First Math Audit (Python Decimal -> LLM Evaluation)", type="primary", key="btn_run_4c"):
+    if st.button("Run Decimal Math Audit", type="primary", key="btn_run_4c"):
         nome_doc_4c = ""
         testo_doc_4c = ""
         bytes_doc_4c = b""
@@ -1484,10 +1525,10 @@ with tab_codice:
             st.warning("Please select a loaded document from the Archive or upload a PDF file first.")
         else:
             try:
-                with st.spinner("Running Python Decimal Table & IRR/TAEG Auditor (Strato L · A · D) followed by LLM Forensic Evaluation..."):
+                with st.spinner("Running exact decimal schedule check followed by AI review..."):
                     esito_4c = cascata_strutturata.esegui_audit_pdf_scansionato_python_first(
                         testo_doc_4c,
-                        nome_doc_4c or "Documento_Finanziario.pdf",
+                        nome_doc_4c or "Financial_Document.pdf",
                         domanda_specifica=quesito_audit_4c,
                         contenuto_bytes=bytes_doc_4c,
                         llm_fn=llm_selezionato_fn,
@@ -1499,7 +1540,7 @@ with tab_codice:
                 )
                 st.error(
                     logging_bottega.redigi_segreti_testo(
-                        f"Error during Python-First Math Audit: {err_4c}"
+                        f"Error during decimal math audit: {err_4c}"
                     )
                 )
 
@@ -1514,7 +1555,7 @@ with tab_codice:
             n_att_4c = strato_l_4c.get("n_rate_atteso", len(righe_estratte_4c))
             riall_4c = strato_l_4c.get("rate_riallineate_ocr") or []
             st.markdown(
-                f"#### 📋 Extracted Installment Schedule Snapshot (`{n_ocr_lette} / {n_att_4c}` OCR rows read"
+                f"#### Extracted Installment Schedule Snapshot (`{n_ocr_lette} / {n_att_4c}` rows read"
                 + (f" · Realigned rows: `{len(riall_4c)}`" if riall_4c else "")
                 + ")"
             )
@@ -1536,16 +1577,16 @@ with tab_codice:
                     indici_inclusi.add(r_num)
             st.dataframe(righe_chiave, use_container_width=True, hide_index=True)
             with st.expander(
-                f"Inspect All {len(righe_estratte_4c)} Extracted Installment Rows (OCR Verified & Row-Aligned)",
+                f"Inspect All {len(righe_estratte_4c)} Extracted Installment Rows",
                 expanded=False,
             ):
                 st.dataframe(righe_estratte_4c, use_container_width=True, hide_index=True)
         st.markdown("---")
         st.markdown(str(esito_4c_salvato.get("valutazione_llm_markdown", "")))
         st.download_button(
-            "Download Full Python-First Math Audit Report (.md)",
+            "Download Full Math Audit Report (.md)",
             data=str(esito_4c_salvato.get("referto_completo_markdown", "")).encode("utf-8"),
-            file_name=f"audit_matematico_{Path(str(esito_4c_salvato.get('nome_documento', 'doc'))).stem}.md",
+            file_name=f"math_audit_{Path(str(esito_4c_salvato.get('nome_documento', 'doc'))).stem}.md",
             mime="text/markdown",
             key="dl_audit_4c_md",
         )
@@ -1554,22 +1595,22 @@ st.divider()
 st.markdown(
     '<p class="bottega-footer-disclaimer">'
     "Bottega uses AI and can make mistakes, including about people or numbers — "
-    "always verify outputs against the certified source fragments."
+    "always verify outputs against the quoted source excerpts."
     "</p>",
     unsafe_allow_html=True,
 )
-with st.expander("Your Privacy, Data Handling & Verification Architecture (Strato L · Strato A · Strato D)"):
+with st.expander("Privacy, Data Handling & How Checking Works", expanded=False):
     st.markdown(
         """
-**1. Trasparenza su Privacy e Gestione Dati (Locale On-Premise vs Cloud API)**
-- **Modalita Locale On-Premise (Ollama / `vLLM` + PostgreSQL locale):** Zero dati inviati a terzi. Tutti i documenti, gli embedding e le inferenze LLM restano esclusivamente sulla tua macchina o infrastruttura privata.
-- **Modalita Web RAM Effimera (Zero-Data-Retention locale):** I documenti caricati (`.pdf`, `.txt`, `.md`, `.csv`, `.py`) risiedono esclusivamente nella RAM volatile partizionata per `session_id` della sessione corrente (pulizia su reset o scadenza TTL), senza salvataggio permanente sul disco del server Bottega.
-- **Modalita Cloud API (se selezioni un provider cloud esterno o attivi OCR/ricerca web opt-in):** I soli frammenti selezionati per la richiesta vengono trasmessi al provider API scelto dall'utente (Gemini, Groq, OpenRouter, OpenAI, DeepSeek) e sono soggetti ai termini di servizio e alle policy di conservazione del provider selezionato. Bottega non invia mai dati silenziosamente a provider non scelti.
-- **Pulizia Sessione:** Cliccando **"Clear All Uploaded Documents"** nella sidebar si svuotano immediatamente tutte e 5 le strutture volatili della sola sessione corrente.
+**1. Privacy & Data Handling (Local On-Premise vs. Cloud API)**
+- **Local On-Premise Mode (Ollama + Local PostgreSQL):** No document data leaves your machine or private infrastructure.
+- **Web Ephemeral RAM Mode:** Uploaded files (`.pdf`, `.txt`, `.md`, `.csv`, `.py`) live only in temporary, session-isolated memory and are removed when you clear your documents, reload the page, or after session inactivity.
+- **Cloud API Mode (if you choose an external cloud provider or confirm optional web search):** Only the selected text excerpts needed to answer your question are sent to the provider you chose (Gemini, Groq, OpenRouter, OpenAI, or DeepSeek) under that provider's terms. Bottega never sends data silently to a provider you did not choose.
+- **Clear Your Session:** Click **Clear All Uploaded Documents** in the left sidebar at any time to wipe your current session's documents and saved notes.
 
-**2. Architettura di Verifica a Tre Strati (`Strato L` · `Strato A` · `Strato D`)**
-- **`Strato L` (Osservazione & Semplicita — Dominio `generale`):** Analizza prima i fatti oggettivi e la struttura AST, isolando gli elementi scartati per evitare l'effetto mucchio.
-- **`Strato A` (Guardrail Pragmatici — Dominio `tecnico`):** Impone timeout espliciti, isolamento per `session_id`/`tenant_id`, router DAG a 3 modalita (`RISPOSTA_DIRETTA`, `VERIFICA_MIRATA`, `PIANO_REVERSIBILE`) e separazione tra `VERIFICATO`, `NON_VERIFICATO` ed `ERRORE_STRUMENTO`.
-- **`Strato D` (Rigore Formale & Write-Barrier — Dominio `normativo`):** Impone la Legge del Miracolo Escluso (`wp(S, false) = false`) e la **Write-Barrier bloccante** in aritmetica esatta `Decimal` (`ROUND_HALF_UP`), con controllo su segni algebrici e unita' composte.
+**2. How Answer & Number Checking Works**
+- **Source Matching:** Bottega searches your loaded files first and stops honestly when the required information is missing.
+- **Number Checking:** Cited numbers, units, signs, and exact decimal calculations are checked against your documents; unconfirmed figures are held back instead of being presented as fact.
+- **Optional External Reference Gate:** External web or reference sources are never used without your explicit opt-in and confirmation.
 """
     )
