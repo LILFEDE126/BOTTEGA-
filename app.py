@@ -307,6 +307,67 @@ def _costruisci_visual_summary_ui(
     ]
 
 
+def _filtra_fonti_esterne_pertinenti_ui(
+    fonti_candidate: List[Dict[str, Any]],
+    problema: str,
+    dato_mancante: str = "",
+    ricerca_consigliata: str = "",
+) -> List[Dict[str, Any]]:
+    """Deterministically filters out off-topic external reference candidates in Layer 4
+    by matching thematic query terms ONLY against real candidate content (title, URL,
+    excerpt/snippet) and NEVER against selection notes that echo the user prompt."""
+    if not fonti_candidate:
+        return []
+    stopwords_tema = frozenset({
+        "questo", "questa", "questi", "queste", "documento", "documenti", "essere",
+        "utile", "come", "prova", "davanti", "controllo", "della", "delle", "degli",
+        "dello", "nella", "nelle", "negli", "nello", "sono", "siamo", "siete", "stato",
+        "stata", "stati", "state", "dalla", "dalle", "dagli", "dallo", "sulla", "sulle",
+        "sugli", "sullo", "alla", "alle", "agli", "allo", "quale", "quali", "quanto",
+        "quanti", "quanta", "quante", "dove", "quando", "perche", "senza", "anche",
+        "molto", "tutto", "tutti", "tutte", "from", "with", "that", "this", "what",
+        "when", "where", "which", "have", "your", "into", "about", "document", "documents",
+        "file", "files", "does", "will", "would", "could", "should", "there", "their",
+        "they", "them", "been", "were", "only", "more", "some", "para", "como", "esta",
+        "este", "esto", "sobre", "pero", "donde", "cuando", "cual", "quien", "todo",
+        "todos", "todas", "tiene", "tienen", "local", "archive", "contains", "primary",
+        "technical", "specification",
+    })
+
+    def _estrai_termini(testo: str) -> set:
+        tokens = re.findall(r"[a-zA-Z0-9\u00C0-\u017F]{4,}", (testo or "").lower())
+        return {tok for tok in tokens if tok not in stopwords_tema}
+
+    termini_prioritari = _estrai_termini(f"{dato_mancante} {ricerca_consigliata}")
+    termini_problema = _estrai_termini(problema)
+    termini_query = termini_prioritari if termini_prioritari else termini_problema
+    if not termini_query:
+        return list(fonti_candidate)
+
+    filtrate: List[Dict[str, Any]] = []
+    for cand in fonti_candidate:
+        if not isinstance(cand, dict):
+            continue
+        testo_reale = " ".join(
+            str(cand.get(campo) or "")
+            for campo in ("titolo", "title", "url", "estratto", "snippet", "testo", "contenuto")
+        )
+        termini_cand = _estrai_termini(testo_reale)
+        if not termini_cand:
+            continue
+        pertinente = any(
+            tq in termini_cand
+            or (
+                len(tq) >= 5
+                and any(len(tc) >= 5 and tq[:5] == tc[:5] for tc in termini_cand)
+            )
+            for tq in termini_query
+        )
+        if pertinente:
+            filtrate.append(cand)
+    return filtrate
+
+
 def _ottieni_session_id_ui() -> str:
     """Restituisce l'identificativo univoco della sessione browser corrente (mai 'default')."""
     sid = st.session_state.get("bottega_session_id")
@@ -1337,8 +1398,27 @@ with tab_artigiano:
                     )
                 )
 
-    fonti_attesa = st.session_state.get("fonti_esterne_in_attesa") or []
-    if fonti_attesa:
+    fonti_attesa_grezze = st.session_state.get("fonti_esterne_in_attesa") or []
+    ctx_conf_corrente = st.session_state.get("contesto_conferma_esterna") or {}
+    esito_corr_ui = st.session_state.get("ultimo_esito_artigiano") or {}
+    res_corr_ui = (
+        esito_corr_ui.get("risultato")
+        if isinstance(esito_corr_ui.get("risultato"), dict)
+        else {}
+    )
+    fonti_attesa = _filtra_fonti_esterne_pertinenti_ui(
+        fonti_attesa_grezze,
+        problema=str(
+            ctx_conf_corrente.get("problema")
+            or st.session_state.get("ultima_domanda_artigiano")
+            or ""
+        ),
+        dato_mancante=str(res_corr_ui.get("dato_esatto_mancante") or ""),
+        ricerca_consigliata=str(res_corr_ui.get("query_chirurgica_esterna") or ""),
+    )
+    if fonti_attesa_grezze and not fonti_attesa:
+        st.info("No relevant external reference sources were found for this question.")
+    elif fonti_attesa:
         st.warning(
             f"{_formatta_tier_fonte_ui('', 'IN_ATTESA_CONFERMA')}: "
             "review these external sources before including them in the answer."

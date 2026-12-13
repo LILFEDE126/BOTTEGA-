@@ -1089,4 +1089,106 @@ def test_app_runtime_scan_transcriber_preserves_scan_flow_and_warns_on_empty_sav
         store_pgvector.svuota_sessione_ram("default")
 
 
+def test_app_runtime_filters_off_topic_wikipedia_candidates_and_keeps_relevant_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies that the optional external reference search checkbox defaults to False,
+    off-topic Wikipedia candidates (even when their Selection Note echoes the user query)
+    are filtered out completely in Layer 4, and genuinely relevant candidates remain gated
+    under 'Waiting for your confirmation'."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        ext_checkboxes = [
+            cb for cb in at.checkbox
+            if "Allow optional external reference search" in cb.label
+        ]
+        assert len(ext_checkboxes) == 1
+        assert ext_checkboxes[0].value is False
+
+        at.session_state["contesto_conferma_esterna"] = {
+            "problema": "Questa assicurazione viaggio copre lo smarrimento dei passaporti?",
+            "dominio": "generale",
+            "escluse": [],
+        }
+        at.session_state["ultimo_esito_artigiano"] = {
+            "semaforo": "ROJO",
+            "s_max": 0.0,
+            "modalita": "RICERCA_PRIMA_DI_AGIRE",
+            "stato_epistemico": "NON_VERIFICATO",
+            "colore_nodo_ewd496a": "GRIGIO",
+            "risposta_discorsiva": "Not found.",
+            "risultato": {
+                "stato_memoria": "INSUFFICIENTE_CERCA_FUORI",
+                "dato_esatto_mancante": "Copertura assicurazione viaggio per smarrimento passaporti",
+                "query_chirurgica_esterna": "assicurazione viaggio smarrimento passaporti",
+            },
+        }
+        at.session_state["fonti_esterne_in_attesa"] = [
+            {
+                "titolo": "API Wikipedia: Benito Mussolini",
+                "url": "https://it.wikipedia.org/wiki/Benito_Mussolini",
+                "estratto": "Benito Amilcare Andrea Mussolini fu un politico italiano.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "WEB_GENERICO",
+                "motivo_selezione": "Richiesta utente: assicurazione viaggio smarrimento passaporti",
+            },
+            {
+                "titolo": "API Wikipedia: Cronologia del fascismo italiano",
+                "url": "https://it.wikipedia.org/wiki/Cronologia_del_fascismo_italiano",
+                "estratto": "Cronologia degli eventi storici dal 1919 al 1945.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "WEB_GENERICO",
+                "motivo_selezione": "Richiesta utente: assicurazione viaggio smarrimento passaporti",
+            },
+        ]
+        at.run()
+        assert not at.exception
+
+        rendered_junk = _collect_all_rendered_ui_text(at)
+        assert "Mussolini" not in rendered_junk
+        assert "fascismo" not in rendered_junk
+        assert "Waiting for your confirmation" not in rendered_junk
+        assert "No relevant external reference sources were found for this question." in rendered_junk
+        assert not any(b.key == "btn_conferma_fonti_esterne" for b in at.button)
+
+        at.session_state["fonti_esterne_in_attesa"] = [
+            {
+                "titolo": "API Wikipedia: Benito Mussolini",
+                "url": "https://it.wikipedia.org/wiki/Benito_Mussolini",
+                "estratto": "Benito Amilcare Andrea Mussolini fu un politico italiano.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "WEB_GENERICO",
+                "motivo_selezione": "Richiesta utente: assicurazione viaggio smarrimento passaporti",
+            },
+            {
+                "titolo": "Guida Assicurazione Viaggio e Smarrimento Passaporto",
+                "url": "https://www.ivass.it/consumatori/assicurazione-viaggio",
+                "estratto": "Indicazioni ufficiali su polizza viaggio e smarrimento passaporti.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "FONTE_PRIMARIA",
+                "motivo_selezione": "Copertura dato mancante",
+            },
+        ]
+        at.run()
+        assert not at.exception
+
+        rendered_mixed = _collect_all_rendered_ui_text(at)
+        assert "Waiting for your confirmation" in rendered_mixed
+        assert "Mussolini" not in rendered_mixed
+        assert any(b.key == "btn_conferma_fonti_esterne" for b in at.button)
+        df_vals = str(at.dataframe[0].value)
+        assert "Assicurazione Viaggio" in df_vals
+        assert "Mussolini" not in df_vals
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
 
