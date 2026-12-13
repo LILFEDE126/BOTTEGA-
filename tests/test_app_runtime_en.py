@@ -985,4 +985,210 @@ def test_app_runtime_loaded_doc_preview_on_zero_match_is_capped_escaped_and_hone
         store_pgvector.svuota_sessione_ram("default")
 
 
+def test_app_runtime_scanned_pdf_via_uploader_guides_to_scan_reader_with_zero_cloud_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies that uploading a digital PDF via st.file_uploader auto-ingests into the
+    current session_id RAM, whereas uploading a scanned/image-only PDF triggers zero
+    cloud OCR calls and displays an actionable warning guiding the user to the on-device
+    Photo / Scanned PDF Transcriber."""
+    import streamlit as st
+
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    class _FakeUpload:
+        def __init__(self, name: str, data: bytes) -> None:
+            self.name = name
+            self._data = data
+
+        def getvalue(self) -> bytes:
+            return self._data
+
+    digital_pdf = _FakeUpload("Digital_Manual.pdf", b"%PDF-1.4\n%digital-text-layer")
+    scanned_pdf = _FakeUpload("Scanned_Invoice.pdf", b"%PDF-1.4\n%image-only-scan")
+    uploads_state: Dict[str, List[Any]] = {"bottega_uploader_0": [digital_pdf, scanned_pdf]}
+    orig_uploader = st.file_uploader
+
+    def _patched_uploader(label: str, *args, **kwargs):
+        key = kwargs.get("key")
+        if isinstance(key, str) and key.startswith("bottega_uploader_"):
+            return uploads_state.get(key, [])
+        return orig_uploader(label, *args, **kwargs)
+
+    orig_extract = store_pgvector.estrai_blocchi_documento
+
+    def _stub_extract(nome_file: str, raw_bytes: bytes, **kwargs):
+        if nome_file == "Digital_Manual.pdf":
+            return [("Page 1", "Certified turbine operating pressure is 42 bar nominal.")]
+        if nome_file == "Scanned_Invoice.pdf":
+            return [("PDF", "PDF_SCANSIONATO_SENZA_TESTO: no selectable text layer")]
+        return orig_extract(nome_file, raw_bytes, **kwargs)
+
+    monkeypatch.setattr(st, "file_uploader", _patched_uploader)
+    monkeypatch.setattr(store_pgvector, "estrai_blocchi_documento", _stub_extract)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        rendered = _collect_all_rendered_ui_text(at)
+        assert "Loaded documents (1): Digital_Manual.pdf" in rendered
+        assert "Scanned/image-only PDF detected (Scanned_Invoice.pdf)" in rendered
+        assert "Photo / Scanned PDF Transcriber" in rendered
+        assert "Digital_Manual.pdf" in at.session_state["documenti_archivio_sessione"]
+        assert "Scanned_Invoice.pdf" not in at.session_state["documenti_archivio_sessione"]
+        assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
+def test_app_runtime_scan_transcriber_preserves_scan_flow_and_warns_on_empty_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies that clicking Save Document to Knowledge Base with empty/whitespace text
+    displays a clear warning instead of failing silently, and that saving transcribed text
+    indexes into the isolated session_id RAM with secret-redacted preview."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        at.text_input(key="titolo_mobile_doc").set_value("Scan_Photo.pdf")
+        at.text_area(key="testo_mobile_area").set_value("   ")
+        at.button(key="btn_salva_mobile").click()
+        at.run()
+        assert not at.exception
+
+        rendered_empty = _collect_all_rendered_ui_text(at)
+        assert "No text to save yet" in rendered_empty
+        assert at.session_state["documenti_archivio_sessione"] == {}
+
+        at.text_area(key="testo_mobile_area").set_value(
+            "Transcribed scan text: policy renewal limit 12000 EUR token gsk_scansecret987654321"
+        )
+        at.button(key="btn_salva_mobile").click()
+        at.run()
+        assert not at.exception
+
+        assert "Scan_Photo.pdf" in at.session_state["documenti_archivio_sessione"]
+        assert "Loaded documents (1): Scan_Photo.pdf" in _collect_all_rendered_ui_text(at)
+        preview = at.session_state["anteprime_documenti_sessione"]["Scan_Photo.pdf"]
+        assert "[REDACTED]" in preview
+        assert "gsk_scansecret987654321" not in preview
+        assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
+def test_app_runtime_filters_off_topic_wikipedia_candidates_and_keeps_relevant_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies that the optional external reference search checkbox defaults to False,
+    off-topic Wikipedia candidates (even when their Selection Note echoes the user query)
+    are filtered out completely in Layer 4, and genuinely relevant candidates remain gated
+    under 'Waiting for your confirmation'."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        ext_checkboxes = [
+            cb for cb in at.checkbox
+            if "Allow optional external reference search" in cb.label
+        ]
+        assert len(ext_checkboxes) == 1
+        assert ext_checkboxes[0].value is False
+
+        at.session_state["contesto_conferma_esterna"] = {
+            "problema": "Questa assicurazione viaggio copre lo smarrimento dei passaporti?",
+            "dominio": "generale",
+            "escluse": [],
+        }
+        at.session_state["ultimo_esito_artigiano"] = {
+            "semaforo": "ROJO",
+            "s_max": 0.0,
+            "modalita": "RICERCA_PRIMA_DI_AGIRE",
+            "stato_epistemico": "NON_VERIFICATO",
+            "colore_nodo_ewd496a": "GRIGIO",
+            "risposta_discorsiva": "Not found.",
+            "risultato": {
+                "stato_memoria": "INSUFFICIENTE_CERCA_FUORI",
+                "dato_esatto_mancante": "Copertura assicurazione viaggio per smarrimento passaporti",
+                "query_chirurgica_esterna": "assicurazione viaggio smarrimento passaporti",
+            },
+        }
+        at.session_state["fonti_esterne_in_attesa"] = [
+            {
+                "titolo": "API Wikipedia: Benito Mussolini",
+                "url": "https://it.wikipedia.org/wiki/Benito_Mussolini",
+                "estratto": "Benito Amilcare Andrea Mussolini fu un politico italiano.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "WEB_GENERICO",
+                "motivo_selezione": "Richiesta utente: assicurazione viaggio smarrimento passaporti",
+            },
+            {
+                "titolo": "API Wikipedia: Cronologia del fascismo italiano",
+                "url": "https://it.wikipedia.org/wiki/Cronologia_del_fascismo_italiano",
+                "estratto": "Cronologia degli eventi storici dal 1919 al 1945.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "WEB_GENERICO",
+                "motivo_selezione": "Richiesta utente: assicurazione viaggio smarrimento passaporti",
+            },
+        ]
+        at.run()
+        assert not at.exception
+
+        rendered_junk = _collect_all_rendered_ui_text(at)
+        assert "Mussolini" not in rendered_junk
+        assert "fascismo" not in rendered_junk
+        assert "Waiting for your confirmation" not in rendered_junk
+        assert "No relevant external reference sources were found for this question." in rendered_junk
+        assert not any(b.key == "btn_conferma_fonti_esterne" for b in at.button)
+
+        at.session_state["fonti_esterne_in_attesa"] = [
+            {
+                "titolo": "API Wikipedia: Benito Mussolini",
+                "url": "https://it.wikipedia.org/wiki/Benito_Mussolini",
+                "estratto": "Benito Amilcare Andrea Mussolini fu un politico italiano.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "WEB_GENERICO",
+                "motivo_selezione": "Richiesta utente: assicurazione viaggio smarrimento passaporti",
+            },
+            {
+                "titolo": "Guida Assicurazione Viaggio e Smarrimento Passaporto",
+                "url": "https://www.ivass.it/consumatori/assicurazione-viaggio",
+                "estratto": "Indicazioni ufficiali su polizza viaggio e smarrimento passaporti.",
+                "data_rilevazione": "2026-12-13T10:00:00Z",
+                "tier": "FONTE_PRIMARIA",
+                "motivo_selezione": "Copertura dato mancante",
+            },
+        ]
+        at.run()
+        assert not at.exception
+
+        rendered_mixed = _collect_all_rendered_ui_text(at)
+        assert "Waiting for your confirmation" in rendered_mixed
+        assert "Mussolini" not in rendered_mixed
+        assert any(b.key == "btn_conferma_fonti_esterne" for b in at.button)
+        df_vals = str(at.dataframe[0].value)
+        assert "Assicurazione Viaggio" in df_vals
+        assert "Mussolini" not in df_vals
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
 
