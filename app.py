@@ -549,7 +549,7 @@ _HTML_JS_ZERO_AXIOS = """
     📱 Select PDF or Files from Phone / Tablet
   </button>
   <button type="button" id="btn_copia_appunti" class="btn-copy">
-    📋 Copy extracted text to clipboard
+    📋 Copy text only (for your own notes — use Save below to query it here)
   </button>
   <div id="mob_status" class="status-box"></div>
 
@@ -785,6 +785,27 @@ def _ingerisci_file_caricati_sessione(
                 blocchi_doc = store_pgvector.estrai_blocchi_documento(
                     singolo_file.name, raw_bytes, session_id=sid_ui
                 )
+                testo_estratto_check = " ".join(
+                    str(b[1] if isinstance(b, (tuple, list)) and len(b) >= 2 else b).strip()
+                    for b in (blocchi_doc or [])
+                ).strip()
+                e_pdf_scansionato = estensione == ".pdf" and (
+                    not blocchi_doc
+                    or "PDF_SCANSIONATO_SENZA_TESTO" in testo_estratto_check
+                    or len(testo_estratto_check) < 30
+                )
+                if e_pdf_scansionato:
+                    msg_scan = (
+                        f"Scanned/image-only PDF detected ({singolo_file.name}) — "
+                        "no selectable text found. Use 'Photo / Scanned PDF Transcriber' "
+                        "below to transcribe it on your device, then click Save."
+                    )
+                    st.warning(msg_scan)
+                    avvisi_scan = st.session_state.setdefault("_avvisi_pdf_scansionati", [])
+                    if msg_scan not in avvisi_scan:
+                        avvisi_scan.append(msg_scan)
+                    hashes_gestiti.add(sha_file)
+                    continue
                 n_ins = 0
                 if not blocchi_doc:
                     st.warning(f"No readable text found in '{singolo_file.name}'.")
@@ -869,7 +890,9 @@ def _salva_testo_incollato_in_archivio(
 
     testo_pulito = testo_doc.strip()
     if not testo_pulito:
-        st.warning("Please paste non-empty document text.")
+        st.warning(
+            "No text to save yet — wait for transcription to finish or paste text above, then click Save."
+        )
         return False
 
     if "## 📚 Voce Wiki:" in testo_pulito:
@@ -916,8 +939,13 @@ def _salva_testo_incollato_in_archivio(
 
     try:
         sid_paste = _ottieni_session_id_ui()
+        nome_per_estrazione = (
+            f"{Path(titolo_pulito).stem}.txt"
+            if Path(titolo_pulito).suffix.lower() == ".pdf"
+            else titolo_pulito
+        )
         blocchi_doc = store_pgvector.estrai_blocchi_documento(
-            titolo_pulito, raw_bytes, session_id=sid_paste
+            nome_per_estrazione, raw_bytes, session_id=sid_paste
         )
         n_ins = 0
         if not blocchi_doc:
@@ -1066,14 +1094,14 @@ with st.sidebar:
 
     uploader_nonce = int(st.session_state.get("_uploader_nonce", 0))
     files_caricati = st.file_uploader(
-        f"Upload up to {max_docs} documents (.pdf, .txt, .md, .csv, .py — max {max_mb} MB total):",
+        f"Upload digital PDF or text files (.pdf, .txt, .md, .csv, .py — auto-loaded, max {max_docs} files / {max_mb} MB):",
         key=f"bottega_uploader_{uploader_nonce}",
         accept_multiple_files=True,
     )
     clic_salva = st.button("Save to Archive")
 
-    with st.expander("Phone / Tablet File Reader or Paste Text"):
-        st.caption("Reads PDF and text files directly on your device, or lets you paste text manually.")
+    with st.expander("Photo / Scanned PDF Transcriber or Paste Text"):
+        st.caption("Runs on your device — ideal for photos, scanned PDFs, or pasting text manually.")
         st.components.v1.html(_HTML_JS_ZERO_AXIOS, height=135)
         titolo_mobile = st.text_input(
             "Document Title:",
@@ -1146,6 +1174,7 @@ with st.sidebar:
                 st.session_state["documenti_archivio_sessione"] = {}
                 st.session_state["bytes_documenti_sessione"] = {}
                 st.session_state["anteprime_documenti_sessione"] = {}
+                st.session_state["_avvisi_pdf_scansionati"] = []
                 st.session_state["_hashes_uploader_gestiti"] = set()
                 st.session_state["_uploader_nonce"] = int(st.session_state.get("_uploader_nonce", 0)) + 1
                 risolutore_artigiano.svuota_tutte_strutture_sessione(session_id=_ottieni_session_id_ui())
