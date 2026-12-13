@@ -5,7 +5,7 @@ input validation (extra='forbid'), constant-time X-API-Key auth and zero busines
 import hmac
 import os
 from typing import Any, Callable, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 import config
 import logging_bottega
@@ -17,6 +17,25 @@ MAX_LUNGHEZZA_PROBLEMA_API: int = 8000
 MAX_LUNGHEZZA_TESTO_INGEST_API: int = 200000
 MAX_LUNGHEZZA_TITOLO_API: int = 240
 MAX_IPOTESI_ESCLUSE_API: int = 30
+
+
+def _valida_identificatore_sicuro_api(valore: str, nome_campo: str) -> str:
+    """Rejects whitespace-only strings and ASCII control characters in API identifiers and metadata."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in valore):
+        raise ValueError(f"Field '{nome_campo}' contains forbidden control characters.")
+    pulito = valore.strip()
+    if not pulito:
+        raise ValueError(f"Field '{nome_campo}' cannot be blank or whitespace-only.")
+    return pulito
+
+
+def _valida_payload_senza_controllo_binario(valore: str, nome_campo: str, consenti_solo_spazi: bool = False) -> str:
+    """Rejects NUL bytes and binary control characters while allowing standard newlines and tabs."""
+    if any((ord(ch) < 32 and ch not in ("\n", "\r", "\t")) or ord(ch) == 127 for ch in valore):
+        raise ValueError(f"Field '{nome_campo}' contains forbidden binary control characters.")
+    if not consenti_solo_spazi and not valore.strip():
+        raise ValueError(f"Field '{nome_campo}' cannot be blank or whitespace-only.")
+    return valore
 
 
 class RichiestaIngest(BaseModel):
@@ -31,6 +50,16 @@ class RichiestaIngest(BaseModel):
     tenant_id: str = Field(default="default", min_length=1, max_length=128)
     session_id: str = Field(default="default", min_length=1, max_length=128)
 
+    @field_validator("dominio", "titolo", "sezione", "tenant_id", "session_id")
+    @classmethod
+    def _controlla_campi_identificativi(cls, valore: str, info) -> str:
+        return _valida_identificatore_sicuro_api(valore, str(info.field_name))
+
+    @field_validator("testo")
+    @classmethod
+    def _controlla_testo_ingest(cls, valore: str) -> str:
+        return _valida_payload_senza_controllo_binario(valore, "testo", consenti_solo_spazi=False)
+
 
 class RichiestaSolve(BaseModel):
     """Validated input contract for deterministic RAG + Write-Barrier resolution."""
@@ -43,6 +72,16 @@ class RichiestaSolve(BaseModel):
     session_id: str = Field(default="default", min_length=1, max_length=128)
     ipotesi_gia_escluse: List[str] = Field(default_factory=list, max_length=MAX_IPOTESI_ESCLUSE_API)
     max_caratteri_turno: int = Field(default=4000, ge=200, le=20000)
+
+    @field_validator("dominio", "tenant_id", "session_id")
+    @classmethod
+    def _controlla_identificativi_solve(cls, valore: str, info) -> str:
+        return _valida_identificatore_sicuro_api(valore, str(info.field_name))
+
+    @field_validator("problema")
+    @classmethod
+    def _controlla_problema_solve(cls, valore: str) -> str:
+        return _valida_payload_senza_controllo_binario(valore, "problema", consenti_solo_spazi=True)
 
 
 def verifica_api_key(chiave_header: Optional[str]) -> None:
@@ -140,6 +179,11 @@ try:
             return esegui_ingest(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:
             raise HTTPException(status_code=401, detail=str(err_auth)) from err_auth
+        except ValueError as err_val:
+            raise HTTPException(
+                status_code=422,
+                detail=logging_bottega.redigi_segreti_testo(str(err_val)),
+            ) from None
         except RuntimeError as err_int:
             raise HTTPException(
                 status_code=500,
@@ -156,6 +200,11 @@ try:
             return esegui_solve(richiesta, api_key_header=x_api_key)
         except PermissionError as err_auth:
             raise HTTPException(status_code=401, detail=str(err_auth)) from err_auth
+        except ValueError as err_val:
+            raise HTTPException(
+                status_code=422,
+                detail=logging_bottega.redigi_segreti_testo(str(err_val)),
+            ) from None
         except RuntimeError as err_int:
             raise HTTPException(
                 status_code=500,

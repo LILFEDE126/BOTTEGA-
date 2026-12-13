@@ -1823,6 +1823,8 @@ def _esegui_fase_rojo_con_ricerca(
     llm_fn: Callable,
     richiedi_conferma_esterna: bool = False,
     fonti_esterne_confermate: Optional[List[Dict[str, Any]]] = None,
+    session_id: str = "default",
+    tenant_id: str = "default",
 ) -> Tuple[dict, str, bool, Optional[dict]]:
     """Gestisce lo stato semaforo ROJO formulando il piano di ricerca o invocando il cercatore esterno."""
     rag = dict(rag_iniziale)
@@ -1903,6 +1905,7 @@ def _esegui_fase_rojo_con_ricerca(
                 }
                 return rag, "ROJO", False, risultato_attesa
             ricerca_esterna_eseguita = True
+            archivio_ram_sess = store_pgvector.ottieni_archivio_ram(session_id)
             frammenti_utente_testa = [
                 {
                     "id": item["id"],
@@ -1911,7 +1914,7 @@ def _esegui_fase_rojo_con_ricerca(
                     "testo": item["testo"],
                     "similitudine": 0.85,
                 }
-                for item in _ARCHIVIO_MEMORIA_RAM
+                for item in archivio_ram_sess
                 if not str(item.get("titolo", "")).startswith(("Ricerca:", "API Wikipedia", "Prontuario"))
                 and not any(
                     tr in problema.lower()
@@ -1923,8 +1926,26 @@ def _esegui_fase_rojo_con_ricerca(
                 for indice_b, (sez_b, txt_b) in enumerate(nuovi_blocchi, start=1)
             ]
             try:
-                incasella_e_salva(dominio, f"Ricerca: {piano.dato_esatto_mancante}", nuovi_blocchi)
-                rag = recupera_con_semaforo(query_multilingua, dominio=dominio, top_k=5)
+                if incasella_e_salva is store_pgvector.incasella_e_salva:
+                    incasella_e_salva(
+                        dominio,
+                        f"Ricerca: {piano.dato_esatto_mancante}",
+                        nuovi_blocchi,
+                        tenant_id=tenant_id,
+                        session_id=session_id,
+                    )
+                else:
+                    incasella_e_salva(dominio, f"Ricerca: {piano.dato_esatto_mancante}", nuovi_blocchi)
+                if recupera_con_semaforo is store_pgvector.recupera_con_semaforo:
+                    rag = recupera_con_semaforo(
+                        query_multilingua,
+                        dominio=dominio,
+                        top_k=5,
+                        tenant_id=tenant_id,
+                        session_id=session_id,
+                    )
+                else:
+                    rag = recupera_con_semaforo(query_multilingua, dominio=dominio, top_k=5)
                 semaforo = rag["semaforo"]
                 if semaforo == "ROJO":
                     rag = {
@@ -2175,6 +2196,8 @@ def risolvi_da_artigiano(
             llm_fn,
             richiedi_conferma_esterna=richiedi_conferma_esterna,
             fonti_esterne_confermate=fonti_esterne_confermate,
+            session_id=session_id,
+            tenant_id=tenant_id,
         )
         if risultato_stop is not None:
             stato_ep_stop = "ERRORE_STRUMENTO" if errore_strumento_rilevato else "NON_VERIFICATO"
@@ -2270,7 +2293,7 @@ def risolvi_da_artigiano(
                         "testo": item["testo"],
                         "similitudine": SOGLIA_S_MAX_RICERCA_EST_SUCCESSO,
                     }
-                    for item in _ARCHIVIO_MEMORIA_RAM
+                    for item in store_pgvector.ottieni_archivio_ram(session_id)
                     if not str(item.get("titolo", "")).startswith(("Ricerca:", "API Wikipedia", "Prontuario"))
                     and not any(
                         tr in problema.lower()
@@ -2489,7 +2512,7 @@ def risolvi_da_artigiano(
             max_caratteri_pagina=soglia_pag,
         )
         if len(pagine_discorsive) > 1:
-            imposta_pagine_continua(dominio, pagine_discorsive[1:])
+            imposta_pagine_continua(dominio, pagine_discorsive[1:], session_id=session_id)
             in_sospeso = True
             pagine_rimanenti = len(pagine_discorsive) - 1
             if isinstance(sol_dict, dict):
@@ -2501,13 +2524,13 @@ def risolvi_da_artigiano(
                 + "\n\ncontinua"
             )
         else:
-            svuota_pagine_continua(dominio)
+            svuota_pagine_continua(dominio, session_id=session_id)
     else:
-        svuota_pagine_continua(dominio)
+        svuota_pagine_continua(dominio, session_id=session_id)
 
     if "pytest" not in sys.modules:
         try:
-            radice_vault = inizializza_vault_wiki()
+            inizializza_vault_wiki(session_id=session_id)
             slug_q = _slugifica(problema)
             data_agg = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             fonti_citate_wiki = [
@@ -2531,9 +2554,17 @@ def risolvi_da_artigiano(
                 f"## Riferimenti e Wikilinks\n"
                 f"{', '.join(fonti_citate_wiki) if fonti_citate_wiki else '- Nessuna fonte collegata.'}\n"
             )
-            _scrivi_file_vault(f"wiki/synthesis/{slug_q}.md", testo_sintesi_md, None)
-            _aggiorna_indice_wiki(None)
-            _scrivi_voce_log_wiki("QUERY", slug_q, f"Semaforo {semaforo} - Nodo {colore_nodo}", None)
+            _scrivi_file_vault(
+                f"wiki/synthesis/{slug_q}.md", testo_sintesi_md, None, session_id=session_id
+            )
+            _aggiorna_indice_wiki(None, session_id=session_id)
+            _scrivi_voce_log_wiki(
+                "QUERY",
+                slug_q,
+                f"Semaforo {semaforo} - Nodo {colore_nodo}",
+                None,
+                session_id=session_id,
+            )
         except (OSError, RuntimeError) as err_synth:
             log.warning("Impossibile salvare sintesi in wiki vault: %s", err_synth)
 
@@ -2605,11 +2636,16 @@ def compila_voce_wiki_markdown(problema: str, esito: dict) -> str:
     )
 
 
-def salva_voce_wiki_su_disco(voce_md: str, percorso_wiki: Optional[Path] = None) -> Path:
-    """Appends a new Gen III Wiki card to the persistent Markdown file on disk or in RAM."""
+def salva_voce_wiki_su_disco(
+    voce_md: str,
+    percorso_wiki: Optional[Path] = None,
+    session_id: str = "default",
+) -> Path:
+    """Appends a new Gen III Wiki card to the persistent Markdown file on disk or in session-isolated RAM."""
     if percorso_wiki is None and _usa_vault_ram(None):
         target = PERCORSO_WIKI_DEFAULT
-        esistente = _VAULT_MEMORIA_RAM.get("wiki/bottega_llm_wiki.md", INTESTAZIONE_WIKI_DEFAULT)
+        vault_sess = _ottieni_vault_sessione(session_id)
+        esistente = vault_sess.get("wiki/bottega_llm_wiki.md", INTESTAZIONE_WIKI_DEFAULT)
         voce_pulita = voce_md.strip()
         if not voce_pulita:
             return target
@@ -2618,7 +2654,7 @@ def salva_voce_wiki_su_disco(voce_md: str, percorso_wiki: Optional[Path] = None)
             return target
         if not esistente.endswith("\n\n"):
             esistente = esistente.rstrip() + "\n\n"
-        _VAULT_MEMORIA_RAM["wiki/bottega_llm_wiki.md"] = esistente + voce_pulita + "\n\n"
+        vault_sess["wiki/bottega_llm_wiki.md"] = esistente + voce_pulita + "\n\n"
         return target
 
     target = Path(percorso_wiki) if percorso_wiki is not None else PERCORSO_WIKI_DEFAULT
@@ -2651,10 +2687,13 @@ def salva_voce_wiki_su_disco(voce_md: str, percorso_wiki: Optional[Path] = None)
     return target
 
 
-def carica_voci_wiki_da_disco(percorso_wiki: Optional[Path] = None) -> List[str]:
-    """Reads and parses all Gen III Wiki cards stored in the persistent Markdown file on disk or in RAM."""
+def carica_voci_wiki_da_disco(
+    percorso_wiki: Optional[Path] = None,
+    session_id: str = "default",
+) -> List[str]:
+    """Reads and parses all Gen III Wiki cards stored in the persistent Markdown file on disk or in session-isolated RAM."""
     if percorso_wiki is None and _usa_vault_ram(None):
-        contenuto = _VAULT_MEMORIA_RAM.get("wiki/bottega_llm_wiki.md", "")
+        contenuto = _ottieni_vault_sessione(session_id).get("wiki/bottega_llm_wiki.md", "")
         return estrai_voci_wiki_da_testo_markdown(contenuto)
     target = Path(percorso_wiki) if percorso_wiki is not None else PERCORSO_WIKI_DEFAULT
     if not target.exists():
@@ -2697,10 +2736,13 @@ def estrai_voci_wiki_da_testo_markdown(
     return voci
 
 
-def svuota_wiki_su_disco(percorso_wiki: Optional[Path] = None) -> None:
+def svuota_wiki_su_disco(
+    percorso_wiki: Optional[Path] = None,
+    session_id: str = "default",
+) -> None:
     """Resets the persistent Gen III Wiki Markdown file to its empty initial header."""
     if percorso_wiki is None and _usa_vault_ram(None):
-        _VAULT_MEMORIA_RAM.pop("wiki/bottega_llm_wiki.md", None)
+        _ottieni_vault_sessione(session_id).pop("wiki/bottega_llm_wiki.md", None)
         return
     target = Path(percorso_wiki) if percorso_wiki is not None else PERCORSO_WIKI_DEFAULT
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -2737,17 +2779,22 @@ def _estrai_slug_fonte_da_frammento(elemento: Any) -> str:
 
 
 def _scrivi_voce_log_wiki(
-    operazione: str, risorsa: str, dettagli: str, radice_vault: Optional[Path] = None
+    operazione: str,
+    risorsa: str,
+    dettagli: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
 ) -> None:
     """Appends an immutable audit log row to wiki/log.md with UTC ISO-8601 timestamp."""
     timestamp_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     riga = f"| {timestamp_utc} | `{operazione}` | `{risorsa}` | {dettagli} |\n"
     if _usa_vault_ram(radice_vault):
-        log_testo = _VAULT_MEMORIA_RAM.get(
+        vault_sess = _ottieni_vault_sessione(session_id)
+        log_testo = vault_sess.get(
             "wiki/log.md",
             "# Registro Operazioni — LLM Wiki Vault\n\n| Timestamp UTC | Operazione | Risorsa | Dettagli |\n| :--- | :--- | :--- | :--- |\n",
         )
-        _VAULT_MEMORIA_RAM["wiki/log.md"] = log_testo + riga
+        vault_sess["wiki/log.md"] = log_testo + riga
         return
     radice = Path(radice_vault) if radice_vault is not None else RADICE_VAULT_DEFAULT
     log_file = radice / "wiki" / "log.md"
@@ -2766,7 +2813,10 @@ def _scrivi_voce_log_wiki(
         log.warning("Impossibile aggiornare wiki/log.md (%s): %s", log_file, err)
 
 
-def _aggiorna_indice_wiki(radice_vault: Optional[Path] = None) -> None:
+def _aggiorna_indice_wiki(
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> None:
     """Regenerates wiki/index.md by cataloging all Markdown files across the vault sections."""
     sezioni = (
         ("1. Sources", "wiki/sources"),
@@ -2778,7 +2828,7 @@ def _aggiorna_indice_wiki(radice_vault: Optional[Path] = None) -> None:
     blocchi_sezioni: List[str] = ["# Indice Generale — LLM Wiki Vault\n"]
     for nome_sez, rel_cartella in sezioni:
         blocchi_sezioni.append(f"## {nome_sez}")
-        files = _elenca_file_vault(rel_cartella, radice_vault)
+        files = _elenca_file_vault(rel_cartella, radice_vault, session_id=session_id)
         if files:
             righe = []
             for nome_f, testo_f in files:
@@ -2795,15 +2845,19 @@ def _aggiorna_indice_wiki(radice_vault: Optional[Path] = None) -> None:
             blocchi_sezioni.append("*(Nessun elemento registrato)*\n")
 
     testo_indice = "\n".join(blocchi_sezioni)
-    _scrivi_file_vault("wiki/index.md", testo_indice, radice_vault)
+    _scrivi_file_vault("wiki/index.md", testo_indice, radice_vault, session_id=session_id)
 
 
-def inizializza_vault_wiki(radice_vault: Optional[Path] = None) -> Path:
+def inizializza_vault_wiki(
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> Path:
     """Initializes the multi-file Obsidian-compatible LLM Wiki Vault directory tree,
     creating SCHEMA_WIKI.md, wiki/index.md, and wiki/log.md if not present."""
     if _usa_vault_ram(radice_vault):
-        if "wiki/index.md" not in _VAULT_MEMORIA_RAM:
-            _VAULT_MEMORIA_RAM["SCHEMA_WIKI.md"] = (
+        vault_sess = _ottieni_vault_sessione(session_id)
+        if "wiki/index.md" not in vault_sess:
+            vault_sess["SCHEMA_WIKI.md"] = (
                 "# Bottega — Gen III LLM Wiki Vault Schema (K. Architecture)\n\n"
                 "## 1. Architettura a 3 Livelli\n"
                 "- `raw/`: Documenti originali convertiti in Markdown pulito.\n"
@@ -2824,7 +2878,7 @@ def inizializza_vault_wiki(radice_vault: Optional[Path] = None) -> Path:
                 "3. `LINT`: Health check, rilevamento e riparazione automatica di link orfani e nodi isolati.\n"
                 "4. `MARP`: Generazione presentazioni slide Markdown conformi allo standard MARP.\n"
             )
-            _VAULT_MEMORIA_RAM["wiki/index.md"] = (
+            vault_sess["wiki/index.md"] = (
                 "# Indice Generale — LLM Wiki Vault\n\n"
                 "## 1. Sources\n*(Nessun documento ingerito)*\n\n"
                 "## 2. Concepts\n*(Nessun concetto registrato)*\n\n"
@@ -2832,7 +2886,7 @@ def inizializza_vault_wiki(radice_vault: Optional[Path] = None) -> Path:
                 "## 4. Synthesis & Queries\n*(Nessuna sintesi registrata)*\n\n"
                 "## 5. MARP Presentations\n*(Nessuna presentazione registrata)*\n"
             )
-            _VAULT_MEMORIA_RAM["wiki/log.md"] = (
+            vault_sess["wiki/log.md"] = (
                 "# Registro Operazioni — LLM Wiki Vault\n\n"
                 "| Timestamp UTC | Operazione | Risorsa | Dettagli |\n"
                 "| :--- | :--- | :--- | :--- |\n"
@@ -2901,11 +2955,12 @@ def esegui_ingest_documento_in_wiki(
     dominio: str,
     blocchi: List[Tuple[str, str]],
     radice_vault: Optional[Path] = None,
+    session_id: str = "default",
 ) -> dict:
     """Phase 1 (INGEST): converts raw document blocks into raw/<slug>.md and extracts
     atomic concepts and recognized entities into wiki/sources/, wiki/concepts/, wiki/entities/
     with bidirectional wikilinks [[...]], updating index.md and logging the ingest event."""
-    radice = inizializza_vault_wiki(radice_vault)
+    radice = inizializza_vault_wiki(radice_vault, session_id=session_id)
     slug_doc = _slugifica(titolo_doc)
     timestamp_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -2913,7 +2968,7 @@ def esegui_ingest_documento_in_wiki(
         f"### {sez}\n{txt}" for sez, txt in blocchi if txt.strip()
     )
     raw_path = radice / "raw" / f"{slug_doc}.md"
-    _scrivi_file_vault(f"raw/{slug_doc}.md", raw_testo, radice_vault)
+    _scrivi_file_vault(f"raw/{slug_doc}.md", raw_testo, radice_vault, session_id=session_id)
 
     concetti_estratti: List[Tuple[str, str]] = []
     visti_c: Set[str] = set()
@@ -2962,7 +3017,9 @@ def esegui_ingest_documento_in_wiki(
 
     for nome_c, testo_c in concetti_estratti:
         slug_c = _slugifica(nome_c)
-        testo_esistente = _leggi_file_vault(f"wiki/concepts/{slug_c}.md", radice_vault)
+        testo_esistente = _leggi_file_vault(
+            f"wiki/concepts/{slug_c}.md", radice_vault, session_id=session_id
+        )
         if testo_esistente is not None:
             tag_backlink = f"- [[{slug_doc}]]"
             if tag_backlink not in testo_esistente:
@@ -2970,7 +3027,9 @@ def esegui_ingest_documento_in_wiki(
                     testo_esteso = testo_esistente.replace("## Fonti (Backlinks)", f"## Fonti (Backlinks)\n{tag_backlink}")
                 else:
                     testo_esteso = f"{testo_esistente.rstrip()}\n\n## Fonti (Backlinks)\n{tag_backlink}\n"
-                _scrivi_file_vault(f"wiki/concepts/{slug_c}.md", testo_esteso, radice_vault)
+                _scrivi_file_vault(
+                    f"wiki/concepts/{slug_c}.md", testo_esteso, radice_vault, session_id=session_id
+                )
         else:
             contenuto_c = (
                 f"---\n"
@@ -2984,7 +3043,9 @@ def esegui_ingest_documento_in_wiki(
                 f"## Fonti (Backlinks)\n"
                 f"- [[{slug_doc}]]\n"
             )
-            _scrivi_file_vault(f"wiki/concepts/{slug_c}.md", contenuto_c, radice_vault)
+            _scrivi_file_vault(
+                f"wiki/concepts/{slug_c}.md", contenuto_c, radice_vault, session_id=session_id
+            )
 
     testo_globale = " ".join(txt.lower() for _, txt in blocchi)
     entita_rilevate: List[str] = []
@@ -2992,7 +3053,9 @@ def esegui_ingest_documento_in_wiki(
         if re.search(rf"\b{re.escape(ent)}\b", testo_globale):
             slug_e = _slugifica(ent)
             entita_rilevate.append(slug_e)
-            testo_ent = _leggi_file_vault(f"wiki/entities/{slug_e}.md", radice_vault)
+            testo_ent = _leggi_file_vault(
+                f"wiki/entities/{slug_e}.md", radice_vault, session_id=session_id
+            )
             if testo_ent is None:
                 contenuto_e = (
                     f"---\n"
@@ -3006,7 +3069,9 @@ def esegui_ingest_documento_in_wiki(
                     f"## Fonti (Backlinks)\n"
                     f"- [[{slug_doc}]]\n"
                 )
-                _scrivi_file_vault(f"wiki/entities/{slug_e}.md", contenuto_e, radice_vault)
+                _scrivi_file_vault(
+                    f"wiki/entities/{slug_e}.md", contenuto_e, radice_vault, session_id=session_id
+                )
 
     wikilinks_c = "\n".join(
         f"- [[{_slugifica(nc)}]]: {nc}" for nc, _ in concetti_estratti
@@ -3032,14 +3097,17 @@ def esegui_ingest_documento_in_wiki(
         f"### Entità Tecniche e Standard\n"
         f"{wikilinks_e}\n"
     )
-    _scrivi_file_vault(f"wiki/sources/{slug_doc}.md", contenuto_source, radice_vault)
+    _scrivi_file_vault(
+        f"wiki/sources/{slug_doc}.md", contenuto_source, radice_vault, session_id=session_id
+    )
 
-    _aggiorna_indice_wiki(radice_vault)
+    _aggiorna_indice_wiki(radice_vault, session_id=session_id)
     _scrivi_voce_log_wiki(
         "INGEST",
         slug_doc,
         f"Estratti {len(concetti_estratti)} concetti e {len(entita_rilevate)} entita",
         radice_vault,
+        session_id=session_id,
     )
 
     return {
@@ -3051,12 +3119,14 @@ def esegui_ingest_documento_in_wiki(
 
 
 def esplora_wiki_per_query(
-    problema: str, radice_vault: Optional[Path] = None
+    problema: str,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
 ) -> List[Tuple[str, str]]:
     """Phase 2 (QUERY Navigation): queries the multi-file LLM Wiki index and graph,
     following 1-hop [[wikilinks]] across concepts, entities, and sources to assemble
     a strongly connected context for diagnostic synthesis."""
-    inizializza_vault_wiki(radice_vault)
+    inizializza_vault_wiki(radice_vault, session_id=session_id)
     parole_q = [
         p.lower().strip()
         for p in re.findall(r"\w+", problema)
@@ -3067,7 +3137,9 @@ def esplora_wiki_per_query(
 
     tutti_files: List[Tuple[str, str]] = []
     for sottocartella in ("concepts", "entities", "sources"):
-        tutti_files.extend(_elenca_file_vault(f"wiki/{sottocartella}", radice_vault))
+        tutti_files.extend(
+            _elenca_file_vault(f"wiki/{sottocartella}", radice_vault, session_id=session_id)
+        )
 
     punteggi: List[Tuple[int, Tuple[str, str]]] = []
     for nome_f, txt in tutti_files:
@@ -3100,14 +3172,19 @@ def esplora_wiki_per_query(
     return risultati
 
 
-def esegui_lint_wiki(radice_vault: Optional[Path] = None) -> dict:
+def esegui_lint_wiki(
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> dict:
     """Phase 3 (LINT / Health Check): scans all vault Markdown files for broken or orphan
     [[wikilinks]], auto-heals orphan pages by creating missing concept files with backlink
     context, updates index.md, and records an audit log entry."""
-    inizializza_vault_wiki(radice_vault)
+    inizializza_vault_wiki(radice_vault, session_id=session_id)
     tutti_files_lista: List[Tuple[str, str]] = []
     for sottocartella in ("sources", "concepts", "entities", "synthesis", "presentations"):
-        tutti_files_lista.extend(_elenca_file_vault(f"wiki/{sottocartella}", radice_vault))
+        tutti_files_lista.extend(
+            _elenca_file_vault(f"wiki/{sottocartella}", radice_vault, session_id=session_id)
+        )
 
     tutti_files: Dict[str, str] = {
         Path(nome).stem.lower(): testo
@@ -3138,16 +3215,22 @@ def esegui_lint_wiki(radice_vault: Optional[Path] = None) -> dict:
                     f"## Fonti (Backlinks)\n"
                     f"- [[{stem_sorgente}]]\n"
                 )
-                _scrivi_file_vault(f"wiki/concepts/{slug_wl}.md", contenuto_orfano, radice_vault)
+                _scrivi_file_vault(
+                    f"wiki/concepts/{slug_wl}.md",
+                    contenuto_orfano,
+                    radice_vault,
+                    session_id=session_id,
+                )
                 tutti_files[slug_wl] = contenuto_orfano
                 orfani_riparati += 1
 
-    _aggiorna_indice_wiki(radice_vault)
+    _aggiorna_indice_wiki(radice_vault, session_id=session_id)
     _scrivi_voce_log_wiki(
         "LINT",
         "vault-health",
         f"Riparati {orfani_riparati} orfani su {len(tutti_files)} pagine totali",
         radice_vault,
+        session_id=session_id,
     )
 
     return {
@@ -3159,12 +3242,15 @@ def esegui_lint_wiki(radice_vault: Optional[Path] = None) -> dict:
 
 
 def genera_presentazione_marp(
-    problema: str, esito: dict, radice_vault: Optional[Path] = None
+    problema: str,
+    esito: dict,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
 ) -> Tuple[str, Path]:
     """Phase 4 (MARP Presentation): converts a verified diagnostic result into a
     5-slide Markdown presentation conforming to MARP syntax (marp: true), saving to
     wiki/presentations/<slug>-marp.md and updating the vault index and log."""
-    radice = inizializza_vault_wiki(radice_vault)
+    radice = inizializza_vault_wiki(radice_vault, session_id=session_id)
     slug_p = _slugifica(problema)
     timestamp_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -3218,18 +3304,29 @@ def genera_presentazione_marp(
     )
 
     file_marp = radice / "wiki" / "presentations" / f"{slug_p}-marp.md"
-    _scrivi_file_vault(f"wiki/presentations/{slug_p}-marp.md", testo_marp, radice_vault)
-    _aggiorna_indice_wiki(radice_vault)
-    _scrivi_voce_log_wiki("MARP", f"{slug_p}-marp", "Generata presentazione a 5 slide", radice_vault)
+    _scrivi_file_vault(
+        f"wiki/presentations/{slug_p}-marp.md", testo_marp, radice_vault, session_id=session_id
+    )
+    _aggiorna_indice_wiki(radice_vault, session_id=session_id)
+    _scrivi_voce_log_wiki(
+        "MARP",
+        f"{slug_p}-marp",
+        "Generata presentazione a 5 slide",
+        radice_vault,
+        session_id=session_id,
+    )
 
     return testo_marp, file_marp
 
 
-def costruisci_grafo_dot_wiki(radice_vault: Optional[Path] = None) -> str:
+def costruisci_grafo_dot_wiki(
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> str:
     """Builds a Graphviz DOT representation of the Obsidian Wiki graph, coloring nodes
     by section (sources=blue, concepts=green, entities=gold, synthesis=purple, presentations=pink)
     with directed edges along all [[wikilinks]]."""
-    radice = inizializza_vault_wiki(radice_vault)
+    inizializza_vault_wiki(radice_vault, session_id=session_id)
     righe_dot = [
         "digraph ObsidianWikiGraph {",
         "  rankdir=LR;",
@@ -3250,7 +3347,7 @@ def costruisci_grafo_dot_wiki(radice_vault: Optional[Path] = None) -> str:
     archi_aggiunti: Set[Tuple[str, str]] = set()
 
     for tipo, (fill_col, border_col) in colori.items():
-        files_sotto = _elenca_file_vault(f"wiki/{tipo}", radice_vault)
+        files_sotto = _elenca_file_vault(f"wiki/{tipo}", radice_vault, session_id=session_id)
         for nome_f, txt in files_sotto:
             slug = Path(nome_f).stem
             titolo = slug.replace("-", " ")
@@ -3286,17 +3383,21 @@ def costruisci_grafo_dot_wiki(radice_vault: Optional[Path] = None) -> str:
     return "\n".join(righe_dot)
 
 
-def esporta_vault_wiki_zip(radice_vault: Optional[Path] = None) -> bytes:
+def esporta_vault_wiki_zip(
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
+) -> bytes:
     """Exports the entire Obsidian-compatible LLM Wiki Vault as a standalone .zip archive."""
     if _usa_vault_ram(radice_vault):
-        inizializza_vault_wiki(radice_vault)
+        inizializza_vault_wiki(radice_vault, session_id=session_id)
+        vault_sess = _ottieni_vault_sessione(session_id)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            for k, v in sorted(_VAULT_MEMORIA_RAM.items()):
+            for k, v in sorted(vault_sess.items()):
                 zf.writestr(k, v.encode("utf-8"))
         return buffer.getvalue()
 
-    radice = inizializza_vault_wiki(radice_vault)
+    radice = inizializza_vault_wiki(radice_vault, session_id=session_id)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for elemento in sorted(radice.rglob("*")):
@@ -3366,12 +3467,16 @@ def _leggi_voce_zip_limitata(
 
 
 def importa_vault_wiki_zip(
-    zip_bytes: bytes, radice_vault: Optional[Path] = None
+    zip_bytes: bytes,
+    radice_vault: Optional[Path] = None,
+    session_id: str = "default",
 ) -> int:
     """Safely extracts an exported bottega_obsidian_vault.zip archive into the local
-    wiki_vault directory, re-indexing its documents into memory and running wiki lint."""
+    wiki_vault directory or session-isolated RAM vault, re-indexing its documents and running lint."""
     if _usa_vault_ram(radice_vault):
-        inizializza_vault_wiki(radice_vault)
+        inizializza_vault_wiki(radice_vault, session_id=session_id)
+        vault_sess = _ottieni_vault_sessione(session_id)
+        archivio_sess = store_pgvector.ottieni_archivio_ram(session_id)
         buffer = io.BytesIO(zip_bytes)
         n_importati = 0
         byte_accumulati = 0
@@ -3382,23 +3487,35 @@ def importa_vault_wiki_zip(
                     continue
                 dati, byte_accumulati = _leggi_voce_zip_limitata(zf, info, byte_accumulati)
                 rel = info.filename.replace("\\", "/").lstrip("/")
-                _VAULT_MEMORIA_RAM[rel] = dati.decode("utf-8", errors="replace")
+                vault_sess[rel] = dati.decode("utf-8", errors="replace")
                 n_importati += 1
                 if "sources" in rel or "concepts" in rel:
                     try:
                         testo = dati.decode("utf-8", errors="ignore")
                         titolo_doc = Path(rel).stem
-                        titoli_ram = {v.get("titolo") for v in _ARCHIVIO_MEMORIA_RAM}
+                        titoli_ram = {v.get("titolo") for v in archivio_sess}
                         if titolo_doc not in titoli_ram and testo.strip():
-                            incasella_e_salva("tecnico", titolo_doc, [(Path(rel).stem, testo)])
+                            incasella_e_salva(
+                                "tecnico",
+                                titolo_doc,
+                                [(Path(rel).stem, testo)],
+                                session_id=session_id,
+                            )
                     except (UnicodeDecodeError, OSError):
                         pass
-        esegui_lint_wiki(radice_vault)
-        _aggiorna_indice_wiki(radice_vault)
-        _scrivi_voce_log_wiki("IMPORT_ZIP", "vault", f"Importati {n_importati} file Markdown in RAM", radice_vault)
+        esegui_lint_wiki(radice_vault, session_id=session_id)
+        _aggiorna_indice_wiki(radice_vault, session_id=session_id)
+        _scrivi_voce_log_wiki(
+            "IMPORT_ZIP",
+            "vault",
+            f"Importati {n_importati} file Markdown in RAM",
+            radice_vault,
+            session_id=session_id,
+        )
         return n_importati
 
-    radice = inizializza_vault_wiki(radice_vault)
+    radice = inizializza_vault_wiki(radice_vault, session_id=session_id)
+    archivio_sess_disk = store_pgvector.ottieni_archivio_ram(session_id)
     buffer = io.BytesIO(zip_bytes)
     n_importati = 0
     byte_accumulati = 0
@@ -3427,19 +3544,26 @@ def importa_vault_wiki_zip(
                         titolo_doc = destinazione.stem
                         titoli_ram = {
                             v.get("titolo")
-                            for v in _ARCHIVIO_MEMORIA_RAM
+                            for v in archivio_sess_disk
                         }
                         if titolo_doc not in titoli_ram and testo.strip():
                             incasella_e_salva(
-                                "tecnico", titolo_doc, [(destinazione.stem, testo)]
+                                "tecnico",
+                                titolo_doc,
+                                [(destinazione.stem, testo)],
+                                session_id=session_id,
                             )
                     except (UnicodeDecodeError, OSError):
                         pass
 
-    esegui_lint_wiki(radice)
-    _aggiorna_indice_wiki(radice)
+    esegui_lint_wiki(radice, session_id=session_id)
+    _aggiorna_indice_wiki(radice, session_id=session_id)
     _scrivi_voce_log_wiki(
-        "IMPORT_ZIP", "vault", f"Importati {n_importati} file Markdown", radice
+        "IMPORT_ZIP",
+        "vault",
+        f"Importati {n_importati} file Markdown",
+        radice,
+        session_id=session_id,
     )
     return n_importati
 

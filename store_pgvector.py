@@ -42,7 +42,7 @@ from config import (
     get_db_config,
     risolvi_chiave_api,
 )
-from logging_bottega import log, log_exception
+from logging_bottega import log, log_exception, redigi_segreti_testo
 from geometria_semaforo import (
     costruisci_testo_ancorato,
     fondi_rrf,
@@ -319,6 +319,32 @@ def _normalizza_accenti_minuscolo(testo: str) -> str:
     return re.sub(r"[ùúüû]", "u", testo_n)
 
 
+_TOKEN_ALFANUMERICI_GENERICI_NON_SKU = frozenset({
+    "utf-8", "utf8", "utf-16", "utf16", "utf-32", "utf32", "iso-8859",
+    "http1", "http2", "http3", "ipv4", "ipv6", "sha1", "sha256", "sha512",
+    "md5", "mp3", "mp4", "b2b", "b2c", "p2p", "h24", "a3", "a4", "a5",
+    "m2", "m3", "co2", "h2o", "q1", "q2", "q3", "q4", "2d", "3d", "base64",
+    "covid-19", "sars-cov2",
+})
+_PREFISSI_NON_SKU = ("iso-", "uni-", "iec-", "din-", "astm-", "ieee-", "page-", "step-", "parte-", "giorno-")
+
+
+def _estrai_codici_sku_tecnici(testo_norm: str) -> set[str]:
+    """Estrae codici tecnici/SKU alfanumerici (almeno 1 lettera e 1 cifra) escludendo sigle generiche di formato/versione."""
+    grezzi = re.findall(r"\b[a-z]{1,8}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_norm)
+    risultato: set[str] = set()
+    for tok in grezzi:
+        if tok in _TOKEN_ALFANUMERICI_GENERICI_NON_SKU:
+            continue
+        if tok.startswith(_PREFISSI_NON_SKU):
+            continue
+        if re.fullmatch(r"v\d+", tok):
+            continue
+        if any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok):
+            risultato.add(tok)
+    return risultato
+
+
 def _copertura_termini_specifici(
     query_originale: str,
     query_tradotta: str,
@@ -332,7 +358,7 @@ def _copertura_termini_specifici(
         token_str for token_str in re.findall(r"[a-zñ]{5,}", testo_q_norm)
         if token_str not in PAROLE_POLISEMICHE_TRASVERSALI and token_str not in STOPWORDS_RICERCA_COMUNI
     }
-    codici_q = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_q_norm))
+    codici_q = _estrai_codici_sku_tecnici(testo_q_norm)
     decimali_q = set(re.findall(r"\b\d+[.,]\d+\b", testo_q_norm))
     totale_q = len(token_q) + len(codici_q) + len(decimali_q)
     if totale_q == 0:
@@ -340,7 +366,7 @@ def _copertura_termini_specifici(
 
     testo_f_norm = _normalizza_accenti_minuscolo(testo_frammento)
     parole_f = set(re.findall(r"[a-zñ]{5,}", testo_f_norm))
-    codici_f = set(re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_f_norm))
+    codici_f = _estrai_codici_sku_tecnici(testo_f_norm)
     decimali_f = set(re.findall(r"\b\d+[.,]\d+\b", testo_f_norm))
 
     trovati = (
@@ -403,10 +429,19 @@ def estrai_nomi_propri_frammento(testo_frammento: str) -> set[str]:
 
 def ha_termine_tematico(query_originale: str, query_tradotta: str, testo_frammento: str) -> bool:
     """Strato A guard: a shared place, company or person name or a shared date never proves a shared subject.
-    At least one subject word of the query (not a proper name, not a calendar word) must appear in the fragment."""
+    At least one subject word or technical alphanumeric SKU/part code of the query (not a proper name,
+    not a calendar word) must appear in the fragment."""
     testo_q_norm = _normalizza_accenti_minuscolo(f"{query_originale} {query_tradotta}")
+    testo_f_norm = _normalizza_accenti_minuscolo(testo_frammento)
+    codici_q = _estrai_codici_sku_tecnici(testo_q_norm)
+    if codici_q:
+        codici_f = _estrai_codici_sku_tecnici(testo_f_norm)
+        if codici_q & codici_f:
+            return True
+        if codici_f:
+            return False
     nomi_propri = estrai_nomi_propri_query(query_originale) | estrai_nomi_propri_frammento(testo_frammento)
-    parole_f = set(re.findall(r"[a-zñ]{3,}", _normalizza_accenti_minuscolo(testo_frammento)))
+    parole_f = set(re.findall(r"[a-zñ]{3,}", testo_f_norm))
 
     token_forti = {
         t for t in re.findall(r"[a-zñ]{5,}", testo_q_norm)
@@ -477,6 +512,9 @@ def normalizza_spazi_testo_pdf(testo: str) -> str:
     if not testo:
         return ""
     mappa_ligature = (
+        ("\ufeff", ""),
+        ("\u00a0", " "),
+        ("\u202f", " "),
         ("\ue009", "tt"),
         ("\ue008", "ff"),
         ("\ue007", "ff"),
@@ -945,7 +983,20 @@ def _invia_parti_multimodali_gemini_ocr(
                     testo_trascritto = "\n".join(testi_p).strip()
                     if testo_trascritto:
                         return testo_trascritto
-                except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, KeyError):
+                except (
+                    urllib.error.URLError,
+                    urllib.error.HTTPError,
+                    TimeoutError,
+                    OSError,
+                    ValueError,
+                    KeyError,
+                ) as err_ocr:
+                    log.warning(
+                        "Richiesta OCR multimodale Gemini fallita (%s): %s",
+                        mod_c,
+                        redigi_segreti_testo(str(err_ocr)),
+                        extra={"code": "OCR_HTTP_001"},
+                    )
                     continue
     return ""
 
@@ -1286,6 +1337,73 @@ def estrai_testo_da_pdf(
     return "\n\n".join(f"### [{sez}]\n{txt}" for sez, txt in blocchi if txt and txt.strip())
 
 
+def _e_riga_tabellare_sporca(riga: str) -> bool:
+    """Rileva se una riga appartiene a una tabella (pipe, tabulazioni o colonne allineate a spazi multipli)."""
+    r = riga.strip()
+    if not r:
+        return False
+    if "|" in r or "\t" in riga:
+        return True
+    return len(re.findall(r"\S+\s{3,}\S+", r)) >= 1
+
+
+def _normalizza_testo_tabellare_sporco(testo_grezzo: str) -> str:
+    """Pulisce BOM UTF-8, NBSP, tabulazioni, pipe irregolari e intestazioni spezzate su 2 righe nei file testuali."""
+    if not testo_grezzo:
+        return ""
+    pulito = (
+        testo_grezzo.replace("\ufeff", "")
+        .replace("\u00a0", " ")
+        .replace("\u202f", " ")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+    righe_orig = pulito.split("\n")
+    righe_norm: List[str] = []
+    for riga in righe_orig:
+        if not riga.strip():
+            righe_norm.append("")
+            continue
+        if _e_riga_tabellare_sporca(riga):
+            r_lav = re.sub(r"\t+", " | ", riga.strip())
+            r_lav = re.sub(r"\|{2,}", "|", r_lav)
+            r_lav = re.sub(r"(?<=\S) {3,}(?=\S)", " | ", r_lav)
+            r_lav = re.sub(r"\s*\|\s*", " | ", r_lav).strip()
+            r_lav = re.sub(r"(\d)(€)", r"\1 \2", r_lav)
+            r_lav = re.sub(r"(€)(\d)", r"\1 \2", r_lav)
+            righe_norm.append(r_lav)
+        else:
+            righe_norm.append(riga)
+
+    righe_fuse: List[str] = []
+    idx_r = 0
+    while idx_r < len(righe_norm):
+        corr = righe_norm[idx_r]
+        if (
+            idx_r + 1 < len(righe_norm)
+            and corr.strip()
+            and righe_norm[idx_r + 1].strip().startswith("(")
+            and "|" in righe_norm[idx_r + 1]
+            and not bool(re.search(r"\d+[.,]\d+", corr))
+        ):
+            unita_hdr = f"{corr.rstrip()} {righe_norm[idx_r + 1].lstrip()}"
+            idx_r += 2
+            if (
+                idx_r + 1 < len(righe_norm)
+                and not righe_norm[idx_r].strip()
+                and _e_riga_tabellare_sporca(righe_norm[idx_r + 1])
+            ):
+                righe_fuse.append(unita_hdr)
+                idx_r += 1
+                continue
+            righe_fuse.append(unita_hdr)
+            continue
+        righe_fuse.append(corr)
+        idx_r += 1
+
+    return "\n".join(righe_fuse)
+
+
 def estrai_blocchi_documento(
     nome_file: str,
     contenuto_bytes: bytes,
@@ -1387,7 +1505,9 @@ def estrai_blocchi_documento(
             cache_blocchi[chiave_cache] = list(blocchi_pdf)
         return blocchi_pdf
 
-    testo_doc = contenuto_bytes.decode("utf-8", errors="replace")
+    testo_doc = contenuto_bytes.decode("utf-8-sig", errors="replace").replace("\ufeff", "")
+    if not nome_file.strip().lower().endswith(".py"):
+        testo_doc = _normalizza_testo_tabellare_sporco(testo_doc)
     paragrafi = [p.strip() for p in re.split(r"\n\s*\n", testo_doc) if p.strip()]
     if not paragrafi and testo_doc.strip():
         risultato_txt = _suddividi_testo_in_blocchi(testo_doc.strip(), "Paragraph 1")

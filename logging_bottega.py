@@ -155,5 +155,14 @@ log = configura_logger()
 
 
 def log_exception(messaggio: str, code: str = "GEN_ERR_001", *args: Any) -> None:
-    """Registra un errore con stack trace completo e codice evento come secondo argomento posizionale."""
-    log.error(messaggio, *args, exc_info=True, extra={"code": code})
+    """Registra un errore redatto con stack trace completo e codice evento come secondo argomento posizionale."""
+    args_redatti = tuple(redigi_segreti_testo(str(a)) for a in args)
+    if args_redatti:
+        try:
+            testo_finale = redigi_segreti_testo(messaggio % args_redatti)
+        except TypeError:
+            coda_args = " | ".join(args_redatti)
+            testo_finale = redigi_segreti_testo(f"{messaggio}: {coda_args}")
+        log.error("%s", testo_finale, exc_info=True, extra={"code": code})
+    else:
+        log.error("%s", redigi_segreti_testo(str(messaggio)), exc_info=True, extra={"code": code})

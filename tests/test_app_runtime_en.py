@@ -1,0 +1,360 @@
+"""Offline Streamlit AppTest runtime suite for Layer 4 (app.py).
+
+Executes app.py through streamlit.testing.v1.AppTest with external network and
+PostgreSQL disabled, verifying clean startup without secrets.toml, multi-session
+RAM/Wiki isolation, Tab 2 Wiki rendering, error secret redaction, per-number
+traceability tables, and the two-stage external source confirmation gate.
+"""
+
+from pathlib import Path
+import sys
+import threading
+import psycopg2
+import pytest
+import requests
+from streamlit.testing.v1 import AppTest
+
+import client_ollama
+import risolutore_artigiano
+import seed_bottega
+import store_pgvector
+
+APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
+
+
+def _isolate_offline_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Blocks external network calls, propagates active sys.gettrace() to AppTest worker threads,
+    and forces ephemeral Web RAM mode."""
+    active_trace = sys.gettrace()
+    if active_trace is not None:
+        monkeypatch.setattr(threading, "_trace_hook", active_trace, raising=False)
+
+    def _forbid_http(*args, **kwargs):
+        raise AssertionError("External HTTP requests are strictly forbidden in offline AppTest.")
+
+    def _offline_pg(*args, **kwargs):
+        raise psycopg2.OperationalError("PostgreSQL disabled in offline AppTest")
+
+    monkeypatch.setattr(requests, "get", _forbid_http)
+    monkeypatch.setattr(requests, "post", _forbid_http)
+    monkeypatch.setattr(psycopg2, "connect", _offline_pg)
+    monkeypatch.setattr(store_pgvector, "e_postgres_locale_attivo", lambda: False)
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(
+        store_pgvector,
+        "calcola_embedding",
+        lambda testi: [store_pgvector._embedding_lessicale_locale(t) for t in testi],
+    )
+
+
+def _install_deterministic_offline_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replaces costruisci_llm_fn with an offline schema-aware deterministic stub."""
+
+    def _fake_builder(provider=None, api_key=None, model=None):
+        def _fake_llm(system_prompt: str, user_prompt: str, schema_cls):
+            if schema_cls is risolutore_artigiano.PianoRicercaArtigiano:
+                return risolutore_artigiano.PianoRicercaArtigiano(
+                    fatti_accertati_nel_problema=["Local archive contains 0 matching fragments."],
+                    dato_esatto_mancante="Primary technical specification",
+                    query_chirurgica_esterna="pressione nominale 45 bar normativa",
+                    ispezione_preliminare_sul_campo="Verify primary datasheet pressure rating.",
+                )
+            return risolutore_artigiano.SoluzioneArtigiano(
+                principio_guida_unico="Verified hydraulic pressure conservation",
+                elementi_scartati_per_non_fare_mucchio=["Unrelated electrical hypothesis"],
+                precondizione_wp_richiesta="Calibrated pressure gauge connected before actuation",
+                invariante_violato="Nominal pressure threshold 45 bar",
+                ipotesi_causale_unica="Regulator calibration drift beyond 45 bar",
+                azione_correttiva_singola="Inspect regulator against 45 bar limit.",
+                esperimento_di_verifica_pratica="Measure gauge pressure at 45 bar setpoint.",
+                risposta_finale_discorsiva=(
+                    "According to the verified technical source, the nominal limit is 45 bar."
+                ),
+            )
+
+        return _fake_llm
+
+    monkeypatch.setattr(client_ollama, "costruisci_llm_fn", _fake_builder)
+
+
+def _click_button_by_label(at: AppTest, target_label: str) -> None:
+    """Finds a rendered Streamlit button by exact or substring label and clicks it."""
+    for btn in list(at.button) + list(at.sidebar.button):
+        if btn.label == target_label or target_label in btn.label:
+            btn.click()
+            return
+    available = [b.label for b in list(at.button) + list(at.sidebar.button)]
+    raise AssertionError(f"Button '{target_label}' not found among {available}")
+
+
+def _set_text_area_by_label(at: AppTest, label_substring: str, value: str) -> None:
+    """Finds a rendered Streamlit text_area by label substring and sets its value."""
+    for ta in list(at.text_area) + list(at.sidebar.text_area):
+        if label_substring in ta.label:
+            ta.set_value(value)
+            return
+    available = [ta.label for ta in list(at.text_area) + list(at.sidebar.text_area)]
+    raise AssertionError(f"TextArea '{label_substring}' not found among {available}")
+
+
+def test_app_runtime_boots_cleanly_without_secrets_toml_and_enforces_honest_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies app.py boots via AppTest with zero unhandled exceptions even when no
+    .streamlit/secrets.toml file exists, assigns a unique non-default session_id,
+    and renders honest disclaimers without exaggerated verification claims."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception, f"Unhandled startup exception in app.py: {at.exception}"
+
+    sid = at.session_state["bottega_session_id"]
+    assert isinstance(sid, str) and sid.startswith("sess_") and sid != "default"
+    assert at.session_state["documenti_archivio_sessione"] == {}
+
+    rendered_texts = "\n".join(
+        [m.value for m in at.markdown]
+        + [c.value for c in at.caption]
+        + [i.value for i in at.info]
+        + [i.value for i in at.sidebar.info]
+        + [w.value for w in at.warning]
+    )
+    assert "Web Ephemeral RAM Mode" in rendered_texts
+    assert "Bottega uses AI and can make mistakes" in rendered_texts
+    for forbidden_claim in ("100% Verified", "never used to train", "non indovina mai"):
+        assert forbidden_claim not in rendered_texts
+
+
+def test_app_runtime_two_sessions_isolated_paste_solve_wiki_and_clear_purge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs two independent AppTest browser sessions side-by-side, verifying full RAM
+    archive and Wiki Vault isolation per session_id and surgical single-session purge."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+    risolutore_artigiano.svuota_tutte_strutture_sessione("default")
+
+    at_alpha = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    at_beta = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at_alpha.exception
+    assert not at_beta.exception
+
+    sid_alpha = at_alpha.session_state["bottega_session_id"]
+    sid_beta = at_beta.session_state["bottega_session_id"]
+    assert sid_alpha != sid_beta
+    assert sid_alpha != "default" and sid_beta != "default"
+
+    try:
+        at_alpha.text_input(key="titolo_mobile_doc").set_value("Alpha_Spec.txt")
+        at_alpha.text_area(key="testo_mobile_area").set_value(
+            "### Hydraulic Valve Spec\nNominal working pressure limit is 45 bar under Python test bench."
+        )
+        at_alpha.button(key="btn_salva_mobile").click()
+        at_alpha.run()
+        assert not at_alpha.exception
+
+        at_beta.text_input(key="titolo_mobile_doc").set_value("Beta_Contract.txt")
+        at_beta.text_area(key="testo_mobile_area").set_value(
+            "### Thermal Boiler Note\nMaximum storage temperature is 80 celsius in Docker node."
+        )
+        at_beta.button(key="btn_salva_mobile").click()
+        at_beta.run()
+        assert not at_beta.exception
+
+        ram_alpha = store_pgvector.ottieni_archivio_ram(sid_alpha)
+        ram_beta = store_pgvector.ottieni_archivio_ram(sid_beta)
+        assert any(item.get("titolo") == "Alpha_Spec.txt" for item in ram_alpha)
+        assert all(item.get("titolo") != "Beta_Contract.txt" for item in ram_alpha)
+        assert any(item.get("titolo") == "Beta_Contract.txt" for item in ram_beta)
+        assert all(item.get("titolo") != "Alpha_Spec.txt" for item in ram_beta)
+        assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
+
+        pages_alpha = risolutore_artigiano.elenca_tutte_pagine_vault(
+            radice_vault=None, session_id=sid_alpha
+        )
+        pages_beta = risolutore_artigiano.elenca_tutte_pagine_vault(
+            radice_vault=None, session_id=sid_beta
+        )
+        pages_default = risolutore_artigiano.elenca_tutte_pagine_vault(
+            radice_vault=None, session_id="default"
+        )
+        assert any("alpha-spec" in p for p in pages_alpha)
+        assert all("beta-contract" not in p for p in pages_alpha)
+        assert any("beta-contract" in p for p in pages_beta)
+        assert all("alpha-spec" not in p for p in pages_beta)
+        assert pages_default == []
+
+        at_alpha.button(key="btn_lint_wiki_tab").click()
+        at_alpha.run()
+        assert not at_alpha.exception
+
+        at_alpha.button(key="btn_marp_slides_tab").click()
+        at_alpha.run()
+        assert not at_alpha.exception
+        assert "ultimo_marp_testo" in at_alpha.session_state
+
+        _click_button_by_label(at_beta, "Clear All Uploaded Documents")
+        at_beta.run()
+        assert not at_beta.exception
+
+        assert len(store_pgvector.ottieni_archivio_ram(sid_beta)) == 0
+        assert (
+            risolutore_artigiano.elenca_tutte_pagine_vault(
+                radice_vault=None, session_id=sid_beta
+            )
+            == []
+        )
+        assert len(store_pgvector.ottieni_archivio_ram(sid_alpha)) >= 1
+        assert any(
+            "alpha-spec" in p
+            for p in risolutore_artigiano.elenca_tutte_pagine_vault(
+                radice_vault=None, session_id=sid_alpha
+            )
+        )
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid_alpha)
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid_beta)
+        risolutore_artigiano.svuota_tutte_strutture_sessione("default")
+
+
+def test_app_runtime_tab2_wiki_page_selector_and_redacted_error_handling(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verifies Tab 2 Wiki page viewing/downloading executes cleanly without NameError
+    and UI st.error banners redact leaked API keys and URL query tokens."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        at.text_input(key="titolo_mobile_doc").set_value("Torque_Guide.md")
+        at.text_area(key="testo_mobile_area").set_value(
+            "### Flange Torque Procedure\nTighten bolts to 45 bar equivalent load under Python audit."
+        )
+        at.button(key="btn_salva_mobile").click()
+        at.run()
+        assert not at.exception
+
+        wiki_select = at.selectbox(key="sel_wiki_page")
+        assert len(wiki_select.options) >= 1
+        selected_page = wiki_select.value
+        assert isinstance(selected_page, str) and selected_page.endswith(".md")
+        assert Path(selected_page).stem != ""
+
+        def _boom_with_secrets(*args, **kwargs):
+            raise RuntimeError(
+                "Provider error at https://generativelanguage.googleapis.com/v1beta?key=AIzaSySecretKey998877665544332211 "
+                "headers Authorization: Bearer sk-proj-SuperSecretToken1234567890abcdef"
+            )
+
+        monkeypatch.setattr(risolutore_artigiano, "risolvi_da_artigiano", _boom_with_secrets)
+
+        _set_text_area_by_label(
+            at,
+            "Ask any question about your uploaded documents",
+            "What is the nominal pressure limit?",
+        )
+        _click_button_by_label(at, "Get Verified Answer")
+        at.run()
+        assert not at.exception
+        assert len(at.error) >= 1
+        err_msg = at.error[0].value
+        assert "[REDACTED]" in err_msg
+        assert "AIzaSySecretKey998877665544332211" not in err_msg
+        assert "sk-proj-SuperSecretToken1234567890abcdef" not in err_msg
+        captured = capsys.readouterr()
+        assert "AIzaSySecretKey998877665544332211" not in captured.err
+        assert "sk-proj-SuperSecretToken1234567890abcdef" not in captured.err
+        assert "TypeError: not all arguments converted" not in captured.err
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+
+
+def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies the 2-stage external source confirmation gate, per-number traceability
+    dataframe rendering, Tab 3 Free Web Bridge audit, and Tab 4 AST inspector."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+
+    monkeypatch.setattr(
+        seed_bottega,
+        "cerca_nel_prontuario_esterno",
+        lambda query, provider=None, api_key=None: [
+            (
+                "Normattiva https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto:2025",
+                "Articolo tecnico: la pressione nominale massima certificata e pari a 45 bar.",
+            )
+        ],
+    )
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        _set_text_area_by_label(
+            at,
+            "Ask any question about your uploaded documents",
+            "Qual e la pressione nominale massima certificata in bar?",
+        )
+        at.checkbox[0].set_value(True)
+        _click_button_by_label(at, "Get Verified Answer")
+        at.run()
+        assert not at.exception
+
+        pending = at.session_state["fonti_esterne_in_attesa"]
+        assert len(pending) == 1
+        assert pending[0]["tier"] == "FONTE_PRIMARIA"
+        warnings_text = "\n".join(w.value for w in at.warning)
+        assert "Gate a 2 Stadi" in warnings_text
+
+        at.button(key="btn_conferma_fonti_esterne").click()
+        at.run()
+        assert not at.exception
+        assert at.session_state["fonti_esterne_in_attesa"] == []
+
+        esito_finale = at.session_state["ultimo_esito_artigiano"]
+        assert esito_finale["stato_conferma_esterna"] == "CONFERMATA_UTENTE"
+        assert len(esito_finale.get("tracciabilita_cifre") or []) >= 1
+
+        metric_labels = [m.label for m in at.metric]
+        assert "Copertura delle Fonti Recuperate" in metric_labels
+        assert "Stato Epistemico & Metodo" in metric_labels
+        assert "Valori Riscontrati nelle Fonti" in metric_labels
+        assert len(at.dataframe) >= 1
+
+        at.text_area(key="prob_web").set_value("Check hydraulic threshold 45 bar")
+        _click_button_by_label(at, "Step 1 — Generate Grounded Prompt")
+        at.run()
+        assert not at.exception
+        assert len(at.code) >= 2
+
+        _set_text_area_by_label(
+            at,
+            "Step 2 — Paste the web AI response here",
+            "The system fails at an invented 999.75 bar threshold.",
+        )
+        _click_button_by_label(at, "Step 2 — Audit Response with Tri-Color Write Barrier")
+        at.run()
+        assert not at.exception
+        assert any("GREY Node Blocked" in e.value for e in at.error)
+
+        _set_text_area_by_label(
+            at,
+            "Paste Python code to inspect:",
+            "def compute_delta(a: int, b: int) -> int:\n    return a - b\n",
+        )
+        _click_button_by_label(at, "4A. Deterministic AST Anatomy Only")
+        at.run()
+        assert not at.exception
+        assert any("Functions/Methods: 1" in s.value for s in at.success)
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)

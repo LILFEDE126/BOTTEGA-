@@ -16,7 +16,7 @@ from config import (
     TIMEOUT_HTTP_BREVE,
     TIMEOUT_HTTP_MEDIO,
 )
-from logging_bottega import log
+from logging_bottega import log, redigi_segreti_testo
 from store_pgvector import ha_termine_tematico, incasella_e_salva, inizializza_schema
 from client_ollama import rileva_lingua_testo, traduci_query_per_ricerca
 from grounding_numerico import tronca_senza_spezzare_parola
@@ -624,6 +624,8 @@ def cerca_nel_prontuario_locale(query: str) -> List[Tuple[str, str]]:
 
 def _cerca_tramite_gemini_grounding(query: str, chiave_attiva: str) -> Optional[Tuple[str, str]]:
     """Esegue ricerca live sul web tramite Gemini con Google Search Grounding."""
+    if not chiave_attiva or not chiave_attiva.strip():
+        return None
     for mod_g in ("gemini-2.5-flash", *config.MODELLI_FALLBACK_GEMINI):
         try:
             url_gemini = (
@@ -657,18 +659,25 @@ def _cerca_tramite_gemini_grounding(query: str, chiave_attiva: str) -> Optional[
                     testo_web,
                 )
         except (requests.exceptions.RequestException, KeyError, IndexError, ValueError) as err_gem:
-            log.warning("Tentativo Gemini Grounding modello '%s' non riuscito: %s", mod_g, err_gem, extra={"code": "SEED_WEB_002"})
+            log.warning(
+                "Tentativo Gemini Grounding modello '%s' non riuscito: %s",
+                mod_g,
+                redigi_segreti_testo(str(err_gem)),
+                extra={"code": "SEED_WEB_002"},
+            )
             continue
     return None
 
 
 def _cerca_tramite_openrouter_online(query: str, chiave_attiva: str) -> Optional[Tuple[str, str]]:
     """Esegue ricerca live sul web tramite provider OpenRouter con modello online."""
+    if not chiave_attiva or not chiave_attiva.strip():
+        return None
     try:
         url_or = "https://openrouter.ai/api/v1/chat/completions"
         risposta_or = requests.post(
             url_or,
-            headers={"Authorization": f"Bearer {chiave_attiva}"},
+            headers={"Authorization": f"Bearer {chiave_attiva.strip()}"},
             json={
                 "model": "openrouter/free:online",
                 "messages": [
@@ -685,7 +694,11 @@ def _cerca_tramite_openrouter_online(query: str, chiave_attiva: str) -> Optional
         if testo_or:
             return (f"Web Search AI (OpenRouter Online): {query}", testo_or)
     except (requests.exceptions.RequestException, KeyError, IndexError, ValueError) as err_or:
-        log.warning("Ricerca OpenRouter Online non riuscita: %s", err_or, extra={"code": "SEED_WEB_002"})
+        log.warning(
+            "Ricerca OpenRouter Online non riuscita: %s",
+            redigi_segreti_testo(str(err_or)),
+            extra={"code": "SEED_WEB_002"},
+        )
     return None
 
 
