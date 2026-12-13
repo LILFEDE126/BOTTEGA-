@@ -324,15 +324,19 @@ _TOKEN_ALFANUMERICI_GENERICI_NON_SKU = frozenset({
     "http1", "http2", "http3", "ipv4", "ipv6", "sha1", "sha256", "sha512",
     "md5", "mp3", "mp4", "b2b", "b2c", "p2p", "h24", "a3", "a4", "a5",
     "m2", "m3", "co2", "h2o", "q1", "q2", "q3", "q4", "2d", "3d", "base64",
+    "covid-19", "sars-cov2",
 })
+_PREFISSI_NON_SKU = ("iso-", "uni-", "iec-", "din-", "astm-", "ieee-", "page-", "step-", "parte-", "giorno-")
 
 
 def _estrai_codici_sku_tecnici(testo_norm: str) -> set[str]:
     """Estrae codici tecnici/SKU alfanumerici (almeno 1 lettera e 1 cifra) escludendo sigle generiche di formato/versione."""
-    grezzi = re.findall(r"\b[a-z]{1,4}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_norm)
+    grezzi = re.findall(r"\b[a-z]{1,8}-\d+[a-z0-9]*\b|\b[a-z]{1,4}\d+[a-z0-9]*\b", testo_norm)
     risultato: set[str] = set()
     for tok in grezzi:
         if tok in _TOKEN_ALFANUMERICI_GENERICI_NON_SKU:
+            continue
+        if tok.startswith(_PREFISSI_NON_SKU):
             continue
         if re.fullmatch(r"v\d+", tok):
             continue
@@ -434,6 +438,8 @@ def ha_termine_tematico(query_originale: str, query_tradotta: str, testo_frammen
         codici_f = _estrai_codici_sku_tecnici(testo_f_norm)
         if codici_q & codici_f:
             return True
+        if codici_f:
+            return False
     nomi_propri = estrai_nomi_propri_query(query_originale) | estrai_nomi_propri_frammento(testo_frammento)
     parole_f = set(re.findall(r"[a-zñ]{3,}", testo_f_norm))
 

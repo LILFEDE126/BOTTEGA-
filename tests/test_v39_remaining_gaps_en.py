@@ -5,11 +5,13 @@
 """
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import importlib
 import pathlib
 import sys
 from types import ModuleType, SimpleNamespace
 
+from pydantic import ValidationError
 import pytest
 
 import api_bottega
@@ -410,5 +412,176 @@ def test_si_unit_regex_word_boundaries_and_sku_anti_false_green(monkeypatch):
     bad_req = api_bottega.RichiestaSolve(problema="   ", dominio="tecnico")
     with pytest.raises(PermissionError):
         api_bottega.esegui_solve(bad_req, api_key_header="wrong-key")
+
+
+def test_api_bottega_rejects_whitespace_only_and_control_char_identifiers_and_oversized_payloads():
+    for invalid_id in ("   ", "\t\n", "tenant\x00evil", "sess\r\ninject", "dom\x1fbad", "id\x7fdel"):
+        with pytest.raises(ValidationError):
+            api_bottega.RichiestaIngest(
+                dominio="tecnico",
+                titolo="ValidTitle",
+                testo="Valid technical body 10 bar.",
+                tenant_id=invalid_id,
+                session_id="sess_ok",
+            )
+        with pytest.raises(ValidationError):
+            api_bottega.RichiestaIngest(
+                dominio="tecnico",
+                titolo="ValidTitle",
+                testo="Valid technical body 10 bar.",
+                tenant_id="tenant_ok",
+                session_id=invalid_id,
+            )
+        with pytest.raises(ValidationError):
+            api_bottega.RichiestaSolve(
+                problema="What is the pressure?",
+                dominio="tecnico",
+                tenant_id=invalid_id,
+                session_id="sess_ok",
+            )
+        with pytest.raises(ValidationError):
+            api_bottega.RichiestaSolve(
+                problema="What is the pressure?",
+                dominio="tecnico",
+                tenant_id="tenant_ok",
+                session_id=invalid_id,
+            )
+
+    for blank_meta in ("   ", "\t", "Title\x00Null"):
+        with pytest.raises(ValidationError):
+            api_bottega.RichiestaIngest(
+                dominio="tecnico",
+                titolo=blank_meta,
+                testo="Valid body",
+            )
+        with pytest.raises(ValidationError):
+            api_bottega.RichiestaIngest(
+                dominio=blank_meta,
+                titolo="ValidTitle",
+                testo="Valid body",
+            )
+
+    with pytest.raises(ValidationError):
+        api_bottega.RichiestaIngest(
+            dominio="tecnico",
+            titolo="ValidTitle",
+            testo="Payload with NUL\x00byte inside body",
+        )
+    with pytest.raises(ValidationError):
+        api_bottega.RichiestaIngest(
+            dominio="tecnico",
+            titolo="ValidTitle",
+            testo="x" * (api_bottega.MAX_LUNGHEZZA_TESTO_INGEST_API + 1),
+        )
+    with pytest.raises(ValidationError):
+        api_bottega.RichiestaSolve(
+            problema="q" * (api_bottega.MAX_LUNGHEZZA_PROBLEMA_API + 1),
+        )
+
+
+def test_api_bottega_multitenant_concurrent_ingest_and_solve_zero_leak(monkeypatch):
+    monkeypatch.setenv("BOTTEGA_API_KEY", "v39-concurrent-secret")
+    monkeypatch.setattr(store_pgvector, "_POSTGRES_OFFLINE", True)
+    monkeypatch.setattr(
+        store_pgvector,
+        "calcola_embedding",
+        lambda testi: [store_pgvector._embedding_lessicale_locale(t) for t in testi],
+    )
+    store_pgvector.svuota_sessione_ram("default")
+
+    sessions_created = []
+
+    def _deterministic_worker_llm(_sys_p: str, user_p: str, schema_cls):
+        if schema_cls is risolutore_artigiano.PianoRicercaArtigiano:
+            return risolutore_artigiano.PianoRicercaArtigiano(
+                fatti_accertati_nel_problema=["No cross-tenant fragment visible."],
+                dato_esatto_mancante="Missing tenant datum",
+                query_chirurgica_esterna="tenant isolated datasheet",
+                ispezione_preliminare_sul_campo="Check local tenant archive.",
+            )
+        if "ALPHA-710" in user_p:
+            val_txt = "88,50 bar"
+            sku_txt = "ALPHA-710"
+        else:
+            val_txt = "19,25 bar"
+            sku_txt = "BETA-420"
+        return risolutore_artigiano.SoluzioneArtigiano(
+            principio_guida_unico=f"Isolated spec for {sku_txt}",
+            elementi_scartati_per_non_fare_mucchio=[],
+            precondizione_wp_richiesta="Authenticated tenant context",
+            invariante_violato="None",
+            ipotesi_causale_unica=f"Nominal rating {val_txt}",
+            azione_correttiva_singola=f"Maintain {val_txt}",
+            esperimento_di_verifica_pratica=f"Verify {val_txt} on {sku_txt}",
+            risposta_finale_discorsiva=f"Verified pressure for {sku_txt} is {val_txt}.",
+        )
+
+    def _worker_task(worker_idx: int) -> dict:
+        is_alpha = (worker_idx % 2) == 0
+        tenant = "tenant_alpha" if is_alpha else "tenant_beta"
+        sid = f"conc_v39_{tenant}_{worker_idx}"
+        own_sku = "ALPHA-710" if is_alpha else "BETA-420"
+        other_sku = "BETA-420" if is_alpha else "ALPHA-710"
+        own_val = "88,50 bar" if is_alpha else "19,25 bar"
+        other_val = "19,25 bar" if is_alpha else "88,50 bar"
+
+        ing = api_bottega.esegui_ingest(
+            api_bottega.RichiestaIngest(
+                dominio="tecnico",
+                titolo=f"{own_sku}_Doc_{worker_idx}.txt",
+                testo=f"Datasheet {own_sku}: certified maximum operating pressure is {own_val}.",
+                tenant_id=tenant,
+                session_id=sid,
+            ),
+            api_key_header="v39-concurrent-secret",
+        )
+        own_solve = api_bottega.esegui_solve(
+            api_bottega.RichiestaSolve(
+                problema=f"What is the certified maximum operating pressure for {own_sku}?",
+                dominio="tecnico",
+                tenant_id=tenant,
+                session_id=sid,
+            ),
+            api_key_header="v39-concurrent-secret",
+            llm_fn=_deterministic_worker_llm,
+        )
+        cross_solve = api_bottega.esegui_solve(
+            api_bottega.RichiestaSolve(
+                problema=f"What is the certified maximum operating pressure for {other_sku}?",
+                dominio="tecnico",
+                tenant_id=tenant,
+                session_id=sid,
+            ),
+            api_key_header="v39-concurrent-secret",
+            llm_fn=_deterministic_worker_llm,
+        )
+        return {
+            "sid": sid,
+            "ing": ing,
+            "own_solve": own_solve,
+            "cross_solve": cross_solve,
+            "own_val": own_val,
+            "other_val": other_val,
+        }
+
+    try:
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            outcomes = list(pool.map(_worker_task, range(16)))
+
+        assert len(outcomes) == 16
+        for item in outcomes:
+            sessions_created.append(item["sid"])
+            assert item["ing"]["status"] == "ok"
+            assert item["ing"]["frammenti_inseriti"] == 1
+            assert item["own_solve"]["semaforo"] == "VERDE"
+            assert item["own_solve"]["colore_nodo_ewd496a"] == "NERO"
+            assert item["own_val"] in item["own_solve"]["risposta_discorsiva"]
+            assert item["other_val"] not in item["own_solve"]["risposta_discorsiva"]
+            assert item["cross_solve"]["semaforo"] == "ROJO"
+        assert store_pgvector.conta_frammenti_archivio_ram(session_id="default") == 0
+    finally:
+        for sid_clean in sessions_created:
+            risolutore_artigiano.svuota_tutte_strutture_sessione(sid_clean)
+
 
 
