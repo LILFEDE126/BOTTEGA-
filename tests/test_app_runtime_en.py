@@ -811,4 +811,98 @@ def test_app_runtime_mobile_paste_saves_to_session_ram_and_shows_loaded_count(
         store_pgvector.svuota_sessione_ram("default")
 
 
+def test_app_idempotent_file_auto_ingest_clear_all_and_reupload_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies idempotent auto-ingest via st.file_uploader, session-only RAM indexing,
+    deterministic preview caching, Clear All reset via _uploader_nonce without accidental
+    re-ingest on subsequent rerun, legitimate re-upload of the same file, and the mobile
+    unsaved-text prompt."""
+    import streamlit as st
+
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    class _FakeUploadedFile:
+        def __init__(self, name: str, data: bytes) -> None:
+            self.name = name
+            self._data = data
+
+        def getvalue(self) -> bytes:
+            return self._data
+
+    sample_file = _FakeUploadedFile(
+        "Policy_A.txt",
+        b"### Annual Policy A\nCoverage limit is 50000 EUR for residential water damage.",
+    )
+    uploads_by_key: Dict[str, List[Any]] = {"bottega_uploader_0": [sample_file]}
+    orig_file_uploader = st.file_uploader
+
+    def _patched_file_uploader(label: str, *args, **kwargs):
+        key = kwargs.get("key")
+        if isinstance(key, str) and key.startswith("bottega_uploader_"):
+            return uploads_by_key.get(key, [])
+        return orig_file_uploader(label, *args, **kwargs)
+
+    monkeypatch.setattr(st, "file_uploader", _patched_file_uploader)
+
+    ingest_calls: List[str] = []
+    orig_incasella = store_pgvector.incasella_e_salva
+
+    def _counting_incasella(*args, **kwargs):
+        ingest_calls.append(str(kwargs.get("session_id", "")))
+        return orig_incasella(*args, **kwargs)
+
+    monkeypatch.setattr(store_pgvector, "incasella_e_salva", _counting_incasella)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+    assert sid != "default"
+
+    try:
+        assert len(ingest_calls) == 1
+        assert ingest_calls[0] == sid
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) >= 1
+        assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
+        assert "Policy_A.txt" in at.session_state["documenti_archivio_sessione"]
+        assert "50000 EUR" in at.session_state["anteprime_documenti_sessione"]["Policy_A.txt"]
+        assert "Loaded documents (1): Policy_A.txt" in _collect_all_rendered_ui_text(at)
+
+        at.run()
+        assert not at.exception
+        assert len(ingest_calls) == 1
+
+        _click_button_by_label(at, "Clear All Uploaded Documents")
+        at.run()
+        assert not at.exception
+        assert at.session_state["_uploader_nonce"] == 1
+        assert at.session_state["documenti_archivio_sessione"] == {}
+        assert at.session_state["anteprime_documenti_sessione"] == {}
+        assert at.session_state["_hashes_uploader_gestiti"] == set()
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) == 0
+        assert len(ingest_calls) == 1
+
+        at.run()
+        assert not at.exception
+        assert len(ingest_calls) == 1
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) == 0
+
+        uploads_by_key["bottega_uploader_1"] = [sample_file]
+        at.run()
+        assert not at.exception
+        assert len(ingest_calls) == 2
+        assert "Policy_A.txt" in at.session_state["documenti_archivio_sessione"]
+        assert "Loaded documents (1): Policy_A.txt" in _collect_all_rendered_ui_text(at)
+
+        at.text_area(key="testo_mobile_area").set_value("Unsaved mobile note waiting for Save click.")
+        at.run()
+        assert not at.exception
+        assert "Text ready — click Save below to load it into this session." in _collect_all_rendered_ui_text(at)
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
 
