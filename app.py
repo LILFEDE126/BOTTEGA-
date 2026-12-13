@@ -656,34 +656,72 @@ _HTML_JS_ZERO_AXIOS = """
 
       testoGlobaleEstratto = testiAccumulati.join('\\n--- [Next Document] ---\\n');
 
+      function commitReactField(el, val, isTextarea) {
+        if (!el) return false;
+        const proto = isTextarea
+          ? (window.parent && window.parent.HTMLTextAreaElement && window.parent.HTMLTextAreaElement.prototype) || Object.getPrototypeOf(el)
+          : (window.parent && window.parent.HTMLInputElement && window.parent.HTMLInputElement.prototype) || Object.getPrototypeOf(el);
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value') || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+        const setter = desc && desc.set;
+        el.focus();
+        if (setter) {
+          setter.call(el, val);
+        } else {
+          el.value = val;
+        }
+        if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {
+          el._valueTracker.setValue('__bottega_prev__');
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        if (isTextarea) {
+          el.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            ctrlKey: true,
+            bubbles: true
+          }));
+        }
+        el.blur();
+        el.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+        return true;
+      }
+
+      let syncOk = false;
       try {
         const parentDoc = window.parent.document;
         const ta = parentDoc.querySelector('textarea[aria-label="Document Text to Save in Archive:"]') ||
                    parentDoc.querySelector('textarea[aria-label="Testo del documento da salvare in Archivio:"]') ||
+                   parentDoc.querySelector('textarea[placeholder*="extracted from your file"]') ||
                    parentDoc.querySelector('textarea[placeholder*="testo estratto"]') ||
                    parentDoc.querySelector('textarea[placeholder*="Paste your document content"]') ||
                    parentDoc.querySelector('textarea[placeholder*="Incolla"]');
-        if (ta) {
-          const setterTa = Object.getOwnPropertyDescriptor(window.parent.HTMLTextAreaElement.prototype, 'value').set;
-          setterTa.call(ta, testoGlobaleEstratto);
-          ta.dispatchEvent(new Event('input', { bubbles: true }));
-          ta.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-
         const inpTitle = parentDoc.querySelector('input[aria-label="Document Title:"]') ||
                          parentDoc.querySelector('input[aria-label="Nome documento (Mobile):"]');
-        if (inpTitle) {
-          const setterInp = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, 'value').set;
-          setterInp.call(inpTitle, primoNome);
-          inpTitle.dispatchEvent(new Event('input', { bubbles: true }));
-          inpTitle.dispatchEvent(new Event('change', { bubbles: true }));
+
+        if (ta && inpTitle) {
+          commitReactField(inpTitle, primoNome, false);
+          syncOk = true;
+          stBox.innerHTML = '<span style="color:rgb(13, 110, 253);">⏳ Syncing extracted text to Save box...</span>';
+          setTimeout(function() {
+            commitReactField(ta, testoGlobaleEstratto, true);
+            stBox.innerHTML = '<span style="color:rgb(15, 81, 50);font-weight:600;">✅ Read & synced (' + primoNome + ')! Now click \\"Save Document to Knowledge Base\\" below.</span>';
+          }, 80);
+        } else {
+          stBox.innerHTML = '<span style="color:rgb(180, 83, 9);font-weight:600;">⚠️ File read (' + primoNome + '), but automatic field sync was unavailable. Use the copy button below and paste into \\"Document Text to Save in Archive\\", then click Save.</span>';
         }
       } catch (errParent) {
         testoGlobaleEstratto = testiAccumulati.join('\\n');
+        stBox.innerHTML = '<span style="color:rgb(180, 83, 9);font-weight:600;">⚠️ File read (' + primoNome + '), but browser sandbox blocked auto-fill. Copy and paste into \\"Document Text to Save in Archive\\", then click Save.</span>';
       }
 
-      stBox.innerHTML = '<span style="color:rgb(15, 81, 50);font-weight:600;">✅ Read successfully (' + primoNome + ')! Now click \\"Save Document to Knowledge Base\\" below.</span>';
-      cpBtn.style.display = 'block';
+      if (!syncOk) {
+        cpBtn.style.display = 'block';
+      } else {
+        cpBtn.style.display = 'block';
+      }
     } catch (errLettura) {
       stBox.innerHTML = '<span style="color:rgb(176, 42, 55);">❌ Error reading file: ' + errLettura.message + '</span>';
     }
@@ -858,8 +896,8 @@ def _ingerisci_file_caricati_sessione(
                 if e_pdf_scansionato:
                     msg_scan = (
                         f"Scanned/image-only PDF detected ({singolo_file.name}) — "
-                        "no selectable text found. Use 'Photo / Scanned PDF Transcriber' "
-                        "below to transcribe it on your device, then click Save."
+                        "no selectable text layer found. Paste transcribed text into "
+                        "'Phone / Tablet Zero-Axios File Reader or Paste Text' below, then click Save."
                     )
                     st.warning(msg_scan)
                     avvisi_scan = st.session_state.setdefault("_avvisi_pdf_scansionati", [])
@@ -1161,8 +1199,11 @@ with st.sidebar:
     )
     clic_salva = st.button("Save to Archive")
 
-    with st.expander("Photo / Scanned PDF Transcriber or Paste Text"):
-        st.caption("Runs on your device — ideal for photos, scanned PDFs, or pasting text manually.")
+    with st.expander("Phone / Tablet Zero-Axios File Reader or Paste Text"):
+        st.caption(
+            "Reads digital PDFs (pdf.js) and text files directly on your device, "
+            "or lets you paste text already transcribed from photos or scans."
+        )
         st.components.v1.html(_HTML_JS_ZERO_AXIOS, height=135)
         titolo_mobile = st.text_input(
             "Document Title:",
