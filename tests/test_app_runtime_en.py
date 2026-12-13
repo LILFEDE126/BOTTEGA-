@@ -484,3 +484,183 @@ def test_app_viewmodel_maps_all_internal_states_and_traceability_to_plain_englis
     for banned in ("100% Verified", "Verified from Your Files", "never used to train", "non indovina mai"):
         assert banned not in all_outputs
 
+
+def _collect_all_rendered_ui_text(at: AppTest) -> str:
+    """Collects every user-visible text string rendered by AppTest across main body and sidebar."""
+    chunks: List[str] = []
+    for scope in (at, at.sidebar):
+        for attr in ("title", "header", "subheader", "markdown", "caption", "info", "success", "warning", "error"):
+            for elem in getattr(scope, attr, []):
+                chunks.append(str(getattr(elem, "value", "")))
+        for m in getattr(scope, "metric", []):
+            chunks.append(str(getattr(m, "label", "")))
+            chunks.append(str(getattr(m, "value", "")))
+    return "\n".join(chunks)
+
+
+def test_app_runtime_plain_english_no_jargon_across_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs AppTest across initial startup and all engine outcome states (VERDE/NERO,
+    AMBAR/GRIGIO, ROJO, ERRORE_STRUMENTO, traceability table, and external source gate),
+    verifying zero exceptions, zero internal jargon, zero forbidden promises, and
+    session isolation."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    forbidden_jargon = (
+        "ROJO",
+        "AMBAR",
+        "NERO",
+        "GRIGIO",
+        "EWD496A",
+        "EWD196",
+        "s_max",
+        "RISPOSTA_DIRETTA",
+        "VERIFICA_MIRATA",
+        "PIANO_REVERSIBILE",
+        "ERRORE_STRUMENTO",
+        "Artigiano",
+        "Semaforo",
+    )
+    forbidden_claims = (
+        "100% Verified",
+        "Verified from Your Files",
+        "never used to train",
+        "non indovina mai",
+    )
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+    assert sid != "default"
+
+    try:
+        initial_text = _collect_all_rendered_ui_text(at)
+        assert "1. Add your documents" in initial_text
+        assert "2. Ask a question" in initial_text
+        assert "3. Review the answer and checked numbers." in initial_text
+        for tok in forbidden_jargon:
+            assert tok not in initial_text, f"Jargon '{tok}' leaked in initial state"
+        for claim in forbidden_claims:
+            assert claim not in initial_text, f"Forbidden claim '{claim}' leaked in initial state"
+
+        scenarios = [
+            {
+                "name": "verde_nero",
+                "esito": {
+                    "semaforo": "VERDE",
+                    "s_max": 0.92,
+                    "modalita": "AZIONE_SINGOLA_VERIFICABILE",
+                    "modalita_metodo": "RISPOSTA_DIRETTA",
+                    "stato_epistemico": "VERIFICATO",
+                    "esito_diagnostico": "causa_probabile",
+                    "colore_nodo_ewd496a": "NERO",
+                    "fonte_generazione": "LLM_NEURALE",
+                    "risposta_discorsiva": "The nominal working pressure is 45 bar.",
+                    "risultato": {"risposta_finale_discorsiva": "The nominal working pressure is 45 bar."},
+                    "tripartizione_valori": {"valori_trovati": ["45"], "valori_calcolati": []},
+                    "cifre_non_ancorate": [],
+                    "frammenti_usati": ["Datasheet excerpt: maximum working pressure is 45 bar."],
+                    "tracciabilita_cifre": [
+                        {
+                            "valore": "45",
+                            "unita": "bar",
+                            "stato": "trovato",
+                            "passaggio_fonte": "Datasheet page 1: 45 bar",
+                            "formula": "",
+                        }
+                    ],
+                },
+                "expected": "Found in your documents",
+            },
+            {
+                "name": "ambar_grigio",
+                "esito": {
+                    "semaforo": "AMBAR",
+                    "s_max": 0.58,
+                    "modalita": "AZIONE_SINGOLA_VERIFICABILE",
+                    "modalita_metodo": "VERIFICA_MIRATA",
+                    "stato_epistemico": "VERIFICATO",
+                    "esito_diagnostico": "ipotesi_multiple_aperte",
+                    "colore_nodo_ewd496a": "GRIGIO",
+                    "fonte_generazione": "SINTESI_DETERMINISTICA",
+                    "risposta_discorsiva": "Partial match found; confirm valve setpoint before adjustment.",
+                    "risultato": {"risposta_finale_discorsiva": "Partial match found; confirm valve setpoint before adjustment."},
+                    "tripartizione_valori": {"valori_trovati": [], "valori_calcolati": []},
+                    "cifre_non_ancorate": ["999.00"],
+                    "frammenti_usati": ["Maintenance log excerpt."],
+                    "tracciabilita_cifre": [],
+                },
+                "expected": "Partial match",
+            },
+            {
+                "name": "rojo_stop",
+                "esito": {
+                    "semaforo": "ROJO",
+                    "s_max": 0.12,
+                    "modalita": "RICERCA_PRIMA_DI_AGIRE",
+                    "modalita_metodo": "PIANO_REVERSIBILE",
+                    "stato_epistemico": "NON_VERIFICATO",
+                    "esito_diagnostico": "dati_insufficienti",
+                    "colore_nodo_ewd496a": "GRIGIO",
+                    "fonte_generazione": "SINTESI_DETERMINISTICA",
+                    "risposta_discorsiva": "The requested figure is not present in your uploaded files.",
+                    "risultato": {"risposta_finale_discorsiva": "The requested figure is not present in your uploaded files."},
+                    "tripartizione_valori": {"valori_trovati": [], "valori_calcolati": []},
+                    "cifre_non_ancorate": [],
+                    "frammenti_usati": [],
+                    "tracciabilita_cifre": [],
+                },
+                "expected": "Not found in your documents",
+            },
+            {
+                "name": "errore_strumento",
+                "esito": {
+                    "semaforo": "ROJO",
+                    "s_max": 0.0,
+                    "modalita": "RICERCA_PRIMA_DI_AGIRE",
+                    "modalita_metodo": "VERIFICA_MIRATA",
+                    "stato_epistemico": "ERRORE_STRUMENTO",
+                    "esito_diagnostico": "dati_insufficienti",
+                    "colore_nodo_ewd496a": "GRIGIO",
+                    "dettaglio_errore_strumento": "Scanned PDF contains no readable text layer.",
+                    "risposta_discorsiva": "Unable to read text from the uploaded scan.",
+                    "risultato": {"risposta_finale_discorsiva": "Unable to read text from the uploaded scan."},
+                    "tripartizione_valori": {"valori_trovati": [], "valori_calcolati": []},
+                    "cifre_non_ancorate": [],
+                    "frammenti_usati": [],
+                    "tracciabilita_cifre": [],
+                },
+                "expected": "Could not read file or connect to service",
+            },
+        ]
+
+        for scen in scenarios:
+            at.session_state["ultimo_esito_artigiano"] = scen["esito"]
+            at.session_state["parti_discorso_accumulate"] = [scen["esito"]["risposta_discorsiva"]]
+            at.session_state["fonti_esterne_in_attesa"] = [
+                {
+                    "titolo": "Official Decree 2025",
+                    "url": "https://www.normattiva.it/example",
+                    "data_rilevazione": "2026-12-13T10:00:00Z",
+                    "tier": "FONTE_PRIMARIA",
+                    "motivo_selezione": "Matches missing pressure datum",
+                }
+            ]
+            at.run()
+            assert not at.exception, f"Exception in scenario {scen['name']}: {at.exception}"
+            rendered = _collect_all_rendered_ui_text(at)
+            assert scen["expected"] in rendered
+            assert "Waiting for your confirmation" in rendered
+            for tok in forbidden_jargon:
+                assert tok not in rendered, f"Jargon '{tok}' leaked in scenario {scen['name']}"
+            for claim in forbidden_claims:
+                assert claim not in rendered, f"Forbidden claim '{claim}' leaked in scenario {scen['name']}"
+
+        assert store_pgvector.conta_frammenti_archivio_ram(session_id="default") == 0
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+
+
