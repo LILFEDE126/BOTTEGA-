@@ -664,3 +664,151 @@ def test_app_runtime_plain_english_no_jargon_across_states(
         risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
 
 
+def test_app_runtime_sanitizes_real_engine_rojo_boilerplate_and_visual_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Feeds the exact real Italian Stop Onesto ROJO engine boilerplate into AppTest
+    and verifies plain-English sanitization (both with 0 and >=1 loaded docs),
+    preservation of all 4 diagnostic fields, clean Visual Summary separation,
+    short mobile-safe metric badges, and zero internal tokens or forbidden claims."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    real_rojo_text = (
+        "### Stop Onesto (Semaforo ROJO — Dati Insufficienti in Memoria)\n\n"
+        "Per non inventare cifre o fare ipotesi a caso, il sistema si e' fermato prima di rispondere:\n\n"
+        "**Fatti accertati nella richiesta:**\n- Request asks about certified valve setpoint\n\n"
+        "**Dato esatto mancante:** Primary datasheet maximum bar rating\n\n"
+        "**Ricerca consigliata:** `datasheet max pressure bar`\n\n"
+        "**Verifica preliminare da eseguire:** Inspect nameplate on valve body"
+    )
+    real_rojo_esito = {
+        "semaforo": "ROJO",
+        "s_max": 0.0,
+        "modalita": "RICERCA_PRIMA_DI_AGIRE",
+        "modalita_metodo": "PIANO_REVERSIBILE",
+        "stato_epistemico": "NON_VERIFICATO",
+        "esito_diagnostico": "dati_insufficienti",
+        "colore_nodo_ewd496a": "GRIGIO",
+        "fonte_generazione": "SINTESI_DETERMINISTICA",
+        "risposta_discorsiva": real_rojo_text,
+        "risultato": {
+            "stato_memoria": "INSUFFICIENTE_CERCA_FUORI",
+            "fatti_accertati_nel_problema": ["Request asks about certified valve setpoint"],
+            "dato_esatto_mancante": "Primary datasheet maximum bar rating",
+            "query_chirurgica_esterna": "datasheet max pressure bar",
+            "ispezione_preliminare_sul_campo": "Inspect nameplate on valve body",
+        },
+        "tripartizione_valori": {"valori_trovati": [], "valori_calcolati": []},
+        "cifre_non_ancorate": [],
+        "frammenti_usati": [],
+        "tracciabilita_cifre": [],
+    }
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        at.session_state["ultima_domanda_artigiano"] = "Leggi il certificato e dimmi la pressione massima"
+        at.session_state["ultimo_esito_artigiano"] = real_rojo_esito
+        at.session_state["parti_discorso_accumulate"] = [real_rojo_text]
+        at.run()
+        assert not at.exception
+
+        rendered_empty = _collect_all_rendered_ui_text(at)
+        assert "No documents are loaded in this session yet" in rendered_empty
+        assert "Confirmed from your request" in rendered_empty
+        assert "Missing detail" in rendered_empty
+        assert "Primary datasheet maximum bar rating" in rendered_empty
+        assert "Suggested search" in rendered_empty
+        assert "datasheet max pressure bar" in rendered_empty
+        assert "Recommended first check" in rendered_empty
+        assert "Inspect nameplate on valve body" in rendered_empty
+        assert "Visual Summary" in rendered_empty
+        assert "1. Question / Case</div>\n<div class=\"bottega-card-body\">Leggi" in rendered_empty
+        assert "1. Question / CaseLeggi" not in rendered_empty
+        assert "4. Final Verification" in rendered_empty
+
+        metric_map = {m.label: m.value for m in at.metric}
+        assert metric_map["Source Coverage"] == "None (0%)"
+        assert metric_map["Answer Status"] == "Stopped"
+        assert metric_map["Numbers Check"] == "Held back"
+
+        for leak in (
+            "ROJO",
+            "GRIGIO",
+            "INSUFFICIENTE_CERCA_FUORI",
+            "Semaforo ROJO",
+            "Stop Onesto",
+            "100% Verified",
+            "Verified from Your Files",
+            "never used to train",
+            "non indovina mai",
+        ):
+            assert leak not in rendered_empty, f"Forbidden token '{leak}' leaked in ROJO view"
+
+        at.session_state["documenti_archivio_sessione"] = {
+            "other_file.txt": {
+                "chiave": "generale:abc",
+                "dominio": "generale",
+                "blocchi": [("Section 1", "Unrelated note text.")],
+                "size_bytes": 20,
+                "n_frammenti": 1,
+                "n_nuovi": 1,
+            }
+        }
+        at.run()
+        assert not at.exception
+        rendered_loaded = _collect_all_rendered_ui_text(at)
+        assert "Your loaded documents do not contain matching information for this question" in rendered_loaded
+        assert "Stop Onesto" not in rendered_loaded
+        assert "INSUFFICIENTE_CERCA_FUORI" not in rendered_loaded
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+
+
+def test_app_runtime_mobile_paste_saves_to_session_ram_and_shows_loaded_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies the 0-documents session badge, English category formatting, mobile paste
+    save button indexing into the current session_id RAM only (zero leak to 'default'),
+    and live badge update showing the loaded document title."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+    assert sid != "default"
+
+    try:
+        initial_text = _collect_all_rendered_ui_text(at)
+        assert "Loaded documents in this session: 0" in initial_text
+
+        cat_sb = at.sidebar.selectbox(key="dom_upload")
+        assert cat_sb.value == "generale"
+        assert cat_sb.proto.options == ["General", "Technical", "Legal / Regulatory"]
+
+        at.text_input(key="titolo_mobile_doc").set_value("certificate.pdf")
+        at.text_area(key="testo_mobile_area").set_value(
+            "### Boiler Certificate\nCertified operating pressure is 45 bar under annual inspection."
+        )
+        at.button(key="btn_salva_mobile").click()
+        at.run()
+        assert not at.exception
+
+        ram_curr = store_pgvector.ottieni_archivio_ram(sid)
+        assert any(item.get("titolo") == "certificate.pdf" for item in ram_curr)
+        assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
+
+        updated_text = _collect_all_rendered_ui_text(at)
+        assert "Loaded documents (1): certificate.pdf" in updated_text
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
+
