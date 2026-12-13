@@ -3,6 +3,7 @@
 automatic submodule hot-reload, automatic API key detection, live streaming and PDF archive."""
 
 import hashlib
+import html
 import importlib
 import re
 import tempfile
@@ -135,6 +136,154 @@ def _formatta_modalita_audit_ui(modalita_metodo: str, esito_diagnostico: str = "
         "modalita": mappa_mod.get(mod_norm, "Direct answer"),
         "esito": mappa_esito.get(esito_norm, "Single supported explanation"),
     }
+
+
+def _formatta_categoria_ui(categoria: str) -> str:
+    """Maps internal document category keys into plain-English UI labels."""
+    mappa_cat = {
+        "generale": "General",
+        "tecnico": "Technical",
+        "normativo": "Legal / Regulatory",
+    }
+    return mappa_cat.get((categoria or "").strip().lower(), str(categoria or "General"))
+
+
+def _formatta_risposta_stop_onesto_ui(
+    risposta_grezza: str,
+    risultato: Dict[str, Any],
+    n_doc_sessione: int = 0,
+) -> str:
+    """Rewrites raw Italian ROJO Stop Onesto engine boilerplate into clear plain English
+    while preserving all four diagnostic fields without leaking internal tokens."""
+    testo = (risposta_grezza or "").strip()
+    res = risultato if isinstance(risultato, dict) else {}
+    stato_mem = str(res.get("stato_memoria") or "").strip().upper()
+    marcatori = (
+        "Stop Onesto",
+        "Semaforo ROJO",
+        "Dati Insufficienti in Memoria",
+        "INSUFFICIENTE_CERCA_FUORI",
+    )
+    e_stop_onesto = stato_mem == "INSUFFICIENTE_CERCA_FUORI" or any(m in testo for m in marcatori)
+    if not e_stop_onesto:
+        return testo
+
+    fatti_lista = res.get("fatti_accertati_nel_problema")
+    if isinstance(fatti_lista, list) and fatti_lista:
+        fatti_str = "\n".join(f"- {str(f).strip()}" for f in fatti_lista if str(f).strip())
+    else:
+        m_fatti = re.search(
+            r"\*\*Fatti accertati nella richiesta:\*\*\s*(.*?)(?:\n\n\*\*Dato esatto mancante:\*\*|\Z)",
+            testo,
+            flags=re.DOTALL,
+        )
+        fatti_str = m_fatti.group(1).strip() if m_fatti else ""
+
+    dato_mancante = str(res.get("dato_esatto_mancante") or "").strip()
+    if not dato_mancante:
+        m_dato = re.search(
+            r"\*\*Dato esatto mancante:\*\*\s*(.*?)(?:\n\n\*\*Ricerca consigliata:\*\*|\Z)",
+            testo,
+            flags=re.DOTALL,
+        )
+        dato_mancante = m_dato.group(1).strip() if m_dato else ""
+
+    ricerca = str(res.get("query_chirurgica_esterna") or "").strip()
+    if not ricerca:
+        m_ric = re.search(
+            r"\*\*Ricerca consigliata:\*\*\s*`?([^`\n]+)`?",
+            testo,
+        )
+        ricerca = m_ric.group(1).strip() if m_ric else ""
+
+    verifica = str(res.get("ispezione_preliminare_sul_campo") or "").strip()
+    if not verifica:
+        m_ver = re.search(
+            r"\*\*Verifica preliminare da eseguire:\*\*\s*(.*?)\Z",
+            testo,
+            flags=re.DOTALL,
+        )
+        verifica = m_ver.group(1).strip() if m_ver else ""
+
+    if int(n_doc_sessione or 0) <= 0:
+        intro = (
+            "No documents are loaded in this session yet — add a file in the sidebar first, "
+            "then ask your question again."
+        )
+    else:
+        intro = (
+            "Your loaded documents do not contain matching information for this question — "
+            "stopped before guessing."
+        )
+
+    blocchi = [intro]
+    if fatti_str:
+        blocchi.append(f"**Confirmed from your request:**\n{fatti_str}")
+    if dato_mancante:
+        blocchi.append(f"**Missing detail:** {dato_mancante}")
+    if ricerca:
+        blocchi.append(f"**Suggested search:** `{ricerca}`")
+    if verifica:
+        blocchi.append(f"**Recommended first check:** {verifica}")
+    return "\n\n".join(blocchi)
+
+
+def _costruisci_visual_summary_ui(
+    problema: str,
+    esito: Dict[str, Any],
+    info_copertura: Dict[str, str],
+    info_cifre: Dict[str, str],
+) -> List[Dict[str, str]]:
+    """Builds four clean plain-English summary cards for the Visual Summary section,
+    ensuring zero internal engine tokens and clean separation between title and body."""
+    dati = esito if isinstance(esito, dict) else {}
+    res = dati.get("risultato") if isinstance(dati.get("risultato"), dict) else {}
+    sem = str(dati.get("semaforo") or "ROJO").strip().upper()
+
+    def _pulisci_breve(val: Any, limite: int = 120) -> str:
+        s = re.sub(r"\s+", " ", str(val or "")).strip()
+        if len(s) <= limite:
+            return s
+        return s[: limite - 3].rstrip() + "..."
+
+    domanda_txt = _pulisci_breve(problema or "Your question")
+
+    if res.get("principio_guida_unico"):
+        regola_txt = _pulisci_breve(res["principio_guida_unico"])
+    elif res.get("fonte_prioritaria_selezionata"):
+        regola_txt = _pulisci_breve(res["fonte_prioritaria_selezionata"])
+    elif sem == "ROJO":
+        regola_txt = _pulisci_breve(
+            res.get("dato_esatto_mancante") or "No matching excerpt found in loaded documents"
+        )
+    elif dati.get("frammenti_usati"):
+        regola_txt = _pulisci_breve(dati["frammenti_usati"][0])
+    else:
+        regola_txt = "Loaded session documents"
+
+    if res.get("azione_correttiva_singola"):
+        azione_txt = _pulisci_breve(res["azione_correttiva_singola"])
+    elif sem == "ROJO" and res.get("query_chirurgica_esterna"):
+        azione_txt = _pulisci_breve(f"Upload or search: {res['query_chirurgica_esterna']}")
+    elif sem == "ROJO":
+        azione_txt = "Add a relevant document in the sidebar or refine your question."
+    elif res.get("risposta_finale_discorsiva"):
+        azione_txt = _pulisci_breve(res["risposta_finale_discorsiva"])
+    else:
+        azione_txt = "Review the verified answer and source excerpts above."
+
+    verifica_txt = f"{info_copertura['badge']} — {info_cifre['titolo']}"
+
+    return [
+        {"titolo": "1. Question / Case", "testo": domanda_txt, "colore": "#3B82F6"},
+        {
+            "titolo": "2. Key Rule / Source",
+            "testo": regola_txt,
+            "colore": "#EF4444" if sem == "ROJO" else "#10B981",
+        },
+        {"titolo": "3. What To Do (Action)", "testo": azione_txt, "colore": "#F59E0B"},
+        {"titolo": "4. Final Verification", "testo": verifica_txt, "colore": "#8B5CF6"},
+    ]
 
 
 def _ottieni_session_id_ui() -> str:
@@ -296,6 +445,51 @@ blockquote {
     margin-top: 2rem;
     margin-bottom: 0.5rem;
     font-variant-numeric: tabular-nums;
+}
+.bottega-visual-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+    margin-bottom: 1rem;
+}
+.bottega-visual-card {
+    border: 1px solid rgba(128, 128, 128, 0.28);
+    border-top-width: 4px;
+    border-radius: 10px;
+    padding: 0.75rem 0.9rem;
+    background: rgba(128, 128, 128, 0.05);
+}
+.bottega-card-title {
+    font-weight: 600;
+    font-size: 0.9rem;
+    margin-bottom: 0.4rem;
+    line-height: 1.3;
+}
+.bottega-card-body {
+    font-size: 0.88rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 768px) {
+    .block-container {
+        padding-top: 1rem;
+        padding-left: 0.75rem;
+        padding-right: 0.75rem;
+    }
+    div[data-testid="stMetric"] {
+        padding: 0.55rem 0.7rem;
+    }
+    div[data-testid="stMetricValue"] {
+        font-size: 1.15rem !important;
+    }
+    .bottega-steps-bar {
+        font-size: 0.88rem;
+        padding: 0.65rem 0.8rem;
+    }
+    .bottega-visual-grid {
+        grid-template-columns: 1fr;
+    }
 }
 </style>
 """
@@ -700,7 +894,7 @@ max_bytes = getattr(config, "MAX_BYTES_PER_RICHIESTA", 200 * DIVISORE_MB)
 st.set_page_config(
     page_title="Bottega — Document Assistant & Number Checker",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 st.markdown(_STILE_EDITORIALE_SOBRIO, unsafe_allow_html=True)
 st.title("Bottega — Document Assistant")
@@ -773,7 +967,8 @@ with st.sidebar:
         "Document Category:",
         DOMINI_DISPONIBILI,
         key="dom_upload",
-        help="Optional category label for organizing uploaded documents (generale, tecnico, normativo).",
+        format_func=_formatta_categoria_ui,
+        help="Optional category label for organizing uploaded documents (General, Technical, Legal / Regulatory).",
     )
     if "documenti_archivio_sessione" not in st.session_state:
         st.session_state["documenti_archivio_sessione"] = {}
@@ -848,19 +1043,6 @@ with st.sidebar:
                 st.rerun()
 
 archivio_centrale = st.session_state.get("documenti_archivio_sessione", {})
-if archivio_centrale:
-    tot_docs_c = len(archivio_centrale)
-    tot_frammenti_ram_c = _conta_frammenti_ram_sicuro()
-    tot_frammenti_c = (
-        tot_frammenti_ram_c
-        if tot_frammenti_ram_c > 0
-        else sum(voce_c["n_frammenti"] for voce_c in archivio_centrale.values())
-    )
-    tot_mb_c = sum(voce_c["size_bytes"] for voce_c in archivio_centrale.values()) / DIVISORE_MB
-    st.success(
-        f"Documents ready: {tot_docs_c}/{max_docs} files loaded "
-        f"({tot_frammenti_c} sections in memory, {tot_mb_c:.2f} MB / {max_mb} MB)."
-    )
 
 
 
@@ -901,6 +1083,14 @@ with tab_artigiano:
         "</div>",
         unsafe_allow_html=True,
     )
+    if archivio_centrale:
+        nomi_caricati = list(archivio_centrale.keys())
+        preview_nomi = ", ".join(nomi_caricati[:3])
+        if len(nomi_caricati) > 3:
+            preview_nomi = f"{preview_nomi} (+{len(nomi_caricati) - 3} more)"
+        st.success(f"Loaded documents ({len(nomi_caricati)}): {preview_nomi}")
+    else:
+        st.info("Loaded documents in this session: 0 — open the left sidebar to upload or paste a file.")
     problema_testo = st.text_area(
         "Ask any question about your uploaded documents (in English, Italian, Spanish, or any language):",
         height=ALTEZZA_TEXTAREA_UI,
@@ -911,6 +1101,7 @@ with tab_artigiano:
         dominio_scelto = st.selectbox(
             "Priority Category:",
             DOMINI_DISPONIBILI,
+            format_func=_formatta_categoria_ui,
             help="Prioritizes documents saved under this category while still searching all loaded files.",
         )
         cerca_fuori = st.checkbox(
@@ -1066,29 +1257,27 @@ with tab_artigiano:
         )
 
         if stato_ep == "ERRORE_STRUMENTO":
-            valore_metrica_copertura = info_copertura["badge"]
+            valore_metrica_copertura = "Error"
+        elif sem_corrente == "VERDE":
+            valore_metrica_copertura = f"High ({pct_copertura}%)"
+        elif sem_corrente == "AMBAR":
+            valore_metrica_copertura = f"Partial ({pct_copertura}%)"
         else:
-            valore_metrica_copertura = f"{info_copertura['badge']} ({pct_copertura}%)"
+            valore_metrica_copertura = f"None ({pct_copertura}%)"
 
         if stato_ep == "ERRORE_STRUMENTO":
-            valore_metrica_stato = info_copertura["badge"]
+            valore_metrica_stato = "Error"
         elif esito.get("modalita") == "RICERCA_PRIMA_DI_AGIRE":
-            valore_metrica_stato = "Not found — stopped"
+            valore_metrica_stato = "Stopped"
         elif usa_web_est:
-            primo_tier = (
-                (esito.get("fonti_esterne_candidate") or [{}])[0].get("tier", "FONTE_WEB_ESTERNA")
-                if esito.get("fonti_esterne_candidate")
-                else "FONTE_WEB_ESTERNA"
-            )
-            valore_metrica_stato = _formatta_tier_fonte_ui(str(primo_tier))
+            valore_metrica_stato = "External"
+        elif sem_corrente == "AMBAR":
+            valore_metrica_stato = "Review"
         else:
-            valore_metrica_stato = f"Your Documents ({info_audit['modalita']})"
+            valore_metrica_stato = "Answered"
 
-        trip_ui = esito.get("tripartizione_valori") or {}
-        n_trov = len(trip_ui.get("valori_trovati") or [])
-        n_calc = len(trip_ui.get("valori_calcolati") or [])
         if info_cifre["badge"] == "Checked":
-            valore_metrica_cifre = f"Checked ({n_trov} found, {n_calc} calculated)"
+            valore_metrica_cifre = "Checked"
         else:
             valore_metrica_cifre = info_cifre["badge"]
 
@@ -1130,7 +1319,12 @@ with tab_artigiano:
             st.caption(info_copertura["sottotitolo"])
 
         if discorso_completo:
-            st.markdown(discorso_completo)
+            discorso_render = _formatta_risposta_stop_onesto_ui(
+                discorso_completo,
+                esito.get("risultato") or {},
+                n_doc_sessione=len(archivio_centrale),
+            )
+            st.markdown(discorso_render)
         st.caption(f"{info_cifre['titolo']}: {info_cifre['sottotitolo']}")
 
         tabella_cifre = esito.get("tracciabilita_cifre") or []
@@ -1162,12 +1356,25 @@ with tab_artigiano:
                     st.rerun()
 
         st.markdown("#### Visual Summary")
-        st.graphviz_chart(
-            risolutore_artigiano.costruisci_diagramma_flusso_risposta_dot(
-                st.session_state.get("ultima_domanda_artigiano", problema_testo),
-                esito,
-            )
+        schede_visuali = _costruisci_visual_summary_ui(
+            st.session_state.get("ultima_domanda_artigiano", problema_testo),
+            esito,
+            info_copertura,
+            info_cifre,
         )
+        html_schede = ['<div class="bottega-visual-grid">']
+        for scheda in schede_visuali:
+            titolo_esc = html.escape(scheda["titolo"])
+            testo_esc = html.escape(scheda["testo"])
+            colore_esc = html.escape(scheda["colore"])
+            html_schede.append(
+                f'<div class="bottega-visual-card" style="border-top-color:{colore_esc};">'
+                f'<div class="bottega-card-title">{titolo_esc}</div>\n'
+                f'<div class="bottega-card-body">{testo_esc}</div>'
+                f"</div>"
+            )
+        html_schede.append("</div>")
+        st.markdown("\n".join(html_schede), unsafe_allow_html=True)
 
         with st.expander("Technical Audit Details", expanded=False):
             st.markdown(
