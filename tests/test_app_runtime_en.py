@@ -6,9 +6,11 @@ RAM/Wiki isolation, Tab 2 Wiki rendering, error secret redaction, per-number
 traceability tables, and the two-stage external source confirmation gate.
 """
 
+import ast
 from pathlib import Path
 import sys
 import threading
+from typing import Any, Dict, List
 import psycopg2
 import pytest
 import requests
@@ -358,3 +360,127 @@ def test_app_runtime_traceability_table_two_stage_external_gate_and_tabs_3_4(
         assert any("Functions/Methods: 1" in s.value for s in at.success)
     finally:
         risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+
+
+def _load_app_viewmodel_helpers() -> Dict[str, Any]:
+    """Compiles only the pure L4 ViewModel functions from app.py without executing Streamlit UI."""
+    src = APP_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    target_names = {
+        "_formatta_stato_copertura_ui",
+        "_formatta_stato_cifre_ui",
+        "_formatta_tabella_tracciabilita_ui",
+        "_formatta_tier_fonte_ui",
+        "_formatta_modalita_audit_ui",
+    }
+    fn_nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in target_names
+    ]
+    assert {n.name for n in fn_nodes} == target_names
+    mod = ast.Module(body=fn_nodes, type_ignores=[])
+    ns: Dict[str, Any] = {"Any": Any, "Dict": Dict, "List": List}
+    exec(compile(mod, filename=str(APP_PATH), mode="exec"), ns)
+    return ns
+
+
+def test_app_viewmodel_maps_all_internal_states_and_traceability_to_plain_english() -> None:
+    """Verifies every pure L4 ViewModel mapper translates internal engine codes into
+    plain, honest English with zero internal jargon and zero forbidden claims."""
+    vm = _load_app_viewmodel_helpers()
+    fmt_cov = vm["_formatta_stato_copertura_ui"]
+    fmt_num = vm["_formatta_stato_cifre_ui"]
+    fmt_tab = vm["_formatta_tabella_tracciabilita_ui"]
+    fmt_tier = vm["_formatta_tier_fonte_ui"]
+    fmt_mode = vm["_formatta_modalita_audit_ui"]
+
+    cov_err = fmt_cov("ROJO", "ERRORE_STRUMENTO")
+    assert cov_err["titolo"] == "Could not read file or connect to service"
+    assert cov_err["badge"] == "Technical issue"
+
+    cov_ok = fmt_cov("VERDE", "VERIFICATO")
+    assert cov_ok["titolo"] == "Found in your documents"
+    assert cov_ok["badge"] == "High coverage"
+
+    cov_partial = fmt_cov("AMBAR", "VERIFICATO")
+    assert cov_partial["titolo"] == "Partial match — please review the details below"
+    assert cov_partial["badge"] == "Partial coverage"
+
+    cov_miss = fmt_cov("ROJO", "NON_VERIFICATO")
+    assert cov_miss["titolo"] == "Not found in your documents"
+    assert cov_miss["badge"] == "Insufficient coverage"
+
+    num_ok = fmt_num("NERO", 0)
+    assert num_ok["titolo"] == "Numbers checked against sources"
+    assert "Every cited figure matches" in num_ok["sottotitolo"]
+
+    num_bad = fmt_num("GRIGIO", 2)
+    assert num_bad["titolo"] == "Unverified numbers held back"
+    assert "Held back (2)" == num_bad["badge"]
+
+    rows = fmt_tab(
+        [
+            {
+                "valore": "45,00",
+                "unita": "bar",
+                "stato": "trovato",
+                "passaggio_fonte": "Datasheet page 1: 45,00 bar",
+                "formula": "",
+            },
+            {
+                "valore": "90,00",
+                "unita": "bar",
+                "stato": "calcolato",
+                "passaggio_fonte": "Derived",
+                "formula": "45,00 * 2",
+            },
+            {
+                "valore": "999,00",
+                "unita": "bar",
+                "stato": "non_verificato",
+                "passaggio_fonte": "Not found",
+                "formula": "",
+            },
+        ]
+    )
+    assert [r["Status"] for r in rows] == [
+        "Found in document",
+        "Calculated",
+        "Unverified (held back)",
+    ]
+    assert list(rows[0].keys()) == ["Value", "Unit", "Status", "Source Excerpt", "Formula"]
+
+    assert fmt_tier("FONTE_PRIMARIA") == "Official Reference Source"
+    assert fmt_tier("FONTE_WEB_ESTERNA") == "External Web Page (Opt-In)"
+    assert fmt_tier("WEB_GENERICO") == "External Web Page (Opt-In)"
+    assert fmt_tier("FONTE_PRIMARIA", "IN_ATTESA_CONFERMA") == "Waiting for your confirmation"
+
+    m1 = fmt_mode("RISPOSTA_DIRETTA", "causa_probabile")
+    assert m1 == {"modalita": "Direct answer", "esito": "Single supported explanation"}
+    m2 = fmt_mode("VERIFICA_MIRATA", "ipotesi_multiple_aperte")
+    assert m2 == {"modalita": "Targeted verification", "esito": "Multiple open possibilities"}
+    m3 = fmt_mode("PIANO_REVERSIBILE", "dati_insufficienti")
+    assert m3 == {"modalita": "Reversible step plan", "esito": "Insufficient evidence"}
+
+    all_outputs = "\n".join(
+        [
+            str(cov_err),
+            str(cov_ok),
+            str(cov_partial),
+            str(cov_miss),
+            str(num_ok),
+            str(num_bad),
+            str(rows),
+            fmt_tier("FONTE_PRIMARIA"),
+            fmt_tier("FONTE_WEB_ESTERNA"),
+            fmt_tier("FONTE_PRIMARIA", "IN_ATTESA_CONFERMA"),
+            str(m1),
+            str(m2),
+            str(m3),
+        ]
+    )
+    for jargon in ("ROJO", "AMBAR", "NERO", "GRIGIO", "EWD496A", "ERRORE_STRUMENTO", "s_max"):
+        assert jargon not in all_outputs
+    for banned in ("100% Verified", "Verified from Your Files", "never used to train", "non indovina mai"):
+        assert banned not in all_outputs
+

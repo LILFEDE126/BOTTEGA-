@@ -9,6 +9,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Any, Dict, List
 import psycopg2
 import streamlit as st
 
@@ -32,6 +33,108 @@ ALTEZZA_CODICE_UI = 200
 ALTEZZA_ESCLUSIONI_UI = 90
 ALTEZZA_AUDIT_WEB_UI = 140
 DIVISORE_MB = 1024 * 1024
+
+
+def _formatta_stato_copertura_ui(semaforo: str, stato_epistemico: str) -> Dict[str, str]:
+    """Maps internal retrieval and epistemic engine codes into plain-English user-facing labels."""
+    stato_ep = (stato_epistemico or "").strip().upper()
+    sem = (semaforo or "").strip().upper()
+    if stato_ep == "ERRORE_STRUMENTO":
+        return {
+            "titolo": "Could not read file or connect to service",
+            "sottotitolo": "Technical issue while reading your document or reaching the model.",
+            "badge": "Technical issue",
+        }
+    if sem == "VERDE":
+        return {
+            "titolo": "Found in your documents",
+            "sottotitolo": "Source coverage: High",
+            "badge": "High coverage",
+        }
+    if sem == "AMBAR":
+        return {
+            "titolo": "Partial match — please review the details below",
+            "sottotitolo": "Source coverage: Partial",
+            "badge": "Partial coverage",
+        }
+    return {
+        "titolo": "Not found in your documents",
+        "sottotitolo": "Source coverage: Insufficient — no answer was guessed.",
+        "badge": "Insufficient coverage",
+    }
+
+
+def _formatta_stato_cifre_ui(colore_nodo: str, n_bloccati: int = 0) -> Dict[str, str]:
+    """Maps internal numeric write-barrier state into plain-English user-facing copy."""
+    colore = (colore_nodo or "").strip().upper()
+    bloccati = max(0, int(n_bloccati or 0))
+    if colore == "NERO" and bloccati == 0:
+        return {
+            "titolo": "Numbers checked against sources",
+            "sottotitolo": "Every cited figure matches or is derived from your documents.",
+            "badge": "Checked",
+        }
+    return {
+        "titolo": "Unverified numbers held back",
+        "sottotitolo": "One or more figures could not be confirmed in your documents and were stopped.",
+        "badge": f"Held back ({max(1, bloccati)})" if bloccati > 0 else "Held back",
+    }
+
+
+def _formatta_tabella_tracciabilita_ui(righe: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Translates raw engine figure-traceability rows into clean plain-English table columns."""
+    mappa_stato = {
+        "trovato": "Found in document",
+        "calcolato": "Calculated",
+        "non_verificato": "Unverified (held back)",
+    }
+    risultato: List[Dict[str, str]] = []
+    for riga in righe or []:
+        if not isinstance(riga, dict):
+            continue
+        stato_raw = str(riga.get("stato") or "").strip().lower()
+        risultato.append({
+            "Value": str(riga.get("valore") or ""),
+            "Unit": str(riga.get("unita") or ""),
+            "Status": mappa_stato.get(stato_raw, "Unverified (held back)"),
+            "Source Excerpt": str(riga.get("passaggio_fonte") or ""),
+            "Formula": str(riga.get("formula") or ""),
+        })
+    return risultato
+
+
+def _formatta_tier_fonte_ui(tier: str, stato_conferma: str = "") -> str:
+    """Translates external source tier and confirmation state into plain-English labels."""
+    if (stato_conferma or "").strip().upper() == "IN_ATTESA_CONFERMA":
+        return "Waiting for your confirmation"
+    tier_norm = (tier or "").strip().upper()
+    if tier_norm == "FONTE_PRIMARIA":
+        return "Official Reference Source"
+    if tier_norm == "IN_ATTESA_CONFERMA":
+        return "Waiting for your confirmation"
+    if tier_norm == "FONTE_WEB_ESTERNA":
+        return "External Web Page (Opt-In)"
+    return "External Web Page (Opt-In)"
+
+
+def _formatta_modalita_audit_ui(modalita_metodo: str, esito_diagnostico: str = "") -> Dict[str, str]:
+    """Translates internal routing mode and diagnostic outcome into plain-English labels."""
+    mappa_mod = {
+        "RISPOSTA_DIRETTA": "Direct answer",
+        "VERIFICA_MIRATA": "Targeted verification",
+        "PIANO_REVERSIBILE": "Reversible step plan",
+    }
+    mappa_esito = {
+        "causa_probabile": "Single supported explanation",
+        "ipotesi_multiple_aperte": "Multiple open possibilities",
+        "dati_insufficienti": "Insufficient evidence",
+    }
+    mod_norm = (modalita_metodo or "").strip().upper()
+    esito_norm = (esito_diagnostico or "").strip().lower()
+    return {
+        "modalita": mappa_mod.get(mod_norm, "Direct answer"),
+        "esito": mappa_esito.get(esito_norm, "Single supported explanation"),
+    }
 
 
 def _ottieni_session_id_ui() -> str:
