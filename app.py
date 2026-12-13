@@ -152,9 +152,11 @@ def _formatta_risposta_stop_onesto_ui(
     risposta_grezza: str,
     risultato: Dict[str, Any],
     n_doc_sessione: int = 0,
+    anteprime_doc: Optional[Dict[str, str]] = None,
 ) -> str:
     """Rewrites raw Italian ROJO Stop Onesto engine boilerplate into clear plain English
-    while preserving all four diagnostic fields without leaking internal tokens."""
+    while preserving all four diagnostic fields and optional safe capped document previews
+    without leaking internal tokens."""
     testo = (risposta_grezza or "").strip()
     res = risultato if isinstance(risultato, dict) else {}
     stato_mem = str(res.get("stato_memoria") or "").strip().upper()
@@ -225,6 +227,25 @@ def _formatta_risposta_stop_onesto_ui(
         blocchi.append(f"**Suggested search:** `{ricerca}`")
     if verifica:
         blocchi.append(f"**Recommended first check:** {verifica}")
+
+    if int(n_doc_sessione or 0) > 0 and isinstance(anteprime_doc, dict) and anteprime_doc:
+        voci_anteprima = list(anteprime_doc.items())
+        righe_preview = ["**Loaded document preview:**"]
+        for nome_p, testo_p in voci_anteprima[:3]:
+            nome_sicuro = html.escape(str(nome_p or "").strip(), quote=False)
+            estratto_red = logging_bottega.redigi_segreti_testo(
+                re.sub(r"\s+", " ", str(testo_p or "")).strip()
+            )
+            if len(estratto_red) > 350:
+                estratto_red = estratto_red[:347].rstrip() + "..."
+            estratto_sicuro = html.escape(estratto_red, quote=False).replace("`", "'")
+            righe_preview.append(f"- **{nome_sicuro}**: {estratto_sicuro}")
+        if len(voci_anteprima) > 3:
+            righe_preview.append(
+                f"... and {len(voci_anteprima) - 3} more loaded documents."
+            )
+        blocchi.append("\n".join(righe_preview))
+
     return "\n\n".join(blocchi)
 
 
@@ -1411,6 +1432,7 @@ with tab_artigiano:
                 discorso_completo,
                 esito.get("risultato") or {},
                 n_doc_sessione=len(archivio_centrale),
+                anteprime_doc=st.session_state.get("anteprime_documenti_sessione", {}),
             )
             st.markdown(discorso_render)
         st.caption(f"{info_cifre['titolo']}: {info_cifre['sottotitolo']}")
@@ -1574,7 +1596,9 @@ with tab_wiki:
     if "ultimo_marp_testo" in st.session_state:
         st.download_button(
             f"Download Slide Summary ({st.session_state.get('ultimo_marp_nome', 'slides.md')})",
-            data=st.session_state["ultimo_marp_testo"].encode("utf-8"),
+            data=logging_bottega.redigi_segreti_testo(
+                st.session_state["ultimo_marp_testo"]
+            ).encode("utf-8"),
             file_name=st.session_state.get("ultimo_marp_nome", "presentation_marp.md"),
             mime="text/markdown",
             key="dl_marp_tab",
@@ -1596,10 +1620,17 @@ with tab_wiki:
         )
         if contenuto_file is not None:
             nome_dl = Path(scelta_p).name
-            st.markdown(contenuto_file)
+            contenuto_redatto = logging_bottega.redigi_segreti_testo(contenuto_file)
+            contenuto_sicuro_ui = re.sub(
+                r"</?script\b[^>]*>",
+                lambda m: html.escape(m.group(0), quote=False),
+                contenuto_redatto,
+                flags=re.IGNORECASE,
+            )
+            st.markdown(contenuto_sicuro_ui)
             st.download_button(
                 f"Download {nome_dl}",
-                data=contenuto_file.encode("utf-8"),
+                data=contenuto_redatto.encode("utf-8"),
                 file_name=nome_dl,
                 mime="text/markdown",
                 key=f"dl_md_page_{Path(scelta_p).stem}",
