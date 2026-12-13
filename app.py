@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import psycopg2
 import streamlit as st
 
@@ -152,9 +152,11 @@ def _formatta_risposta_stop_onesto_ui(
     risposta_grezza: str,
     risultato: Dict[str, Any],
     n_doc_sessione: int = 0,
+    anteprime_doc: Optional[Dict[str, str]] = None,
 ) -> str:
     """Rewrites raw Italian ROJO Stop Onesto engine boilerplate into clear plain English
-    while preserving all four diagnostic fields without leaking internal tokens."""
+    while preserving all four diagnostic fields and optional safe capped document previews
+    without leaking internal tokens."""
     testo = (risposta_grezza or "").strip()
     res = risultato if isinstance(risultato, dict) else {}
     stato_mem = str(res.get("stato_memoria") or "").strip().upper()
@@ -225,6 +227,25 @@ def _formatta_risposta_stop_onesto_ui(
         blocchi.append(f"**Suggested search:** `{ricerca}`")
     if verifica:
         blocchi.append(f"**Recommended first check:** {verifica}")
+
+    if int(n_doc_sessione or 0) > 0 and isinstance(anteprime_doc, dict) and anteprime_doc:
+        voci_anteprima = list(anteprime_doc.items())
+        righe_preview = ["**Loaded document preview:**"]
+        for nome_p, testo_p in voci_anteprima[:3]:
+            nome_sicuro = html.escape(str(nome_p or "").strip(), quote=False)
+            estratto_red = logging_bottega.redigi_segreti_testo(
+                re.sub(r"\s+", " ", str(testo_p or "")).strip()
+            )
+            if len(estratto_red) > 350:
+                estratto_red = estratto_red[:347].rstrip() + "..."
+            estratto_sicuro = html.escape(estratto_red, quote=False).replace("`", "'")
+            righe_preview.append(f"- **{nome_sicuro}**: {estratto_sicuro}")
+        if len(voci_anteprima) > 3:
+            righe_preview.append(
+                f"... and {len(voci_anteprima) - 3} more loaded documents."
+            )
+        blocchi.append("\n".join(righe_preview))
+
     return "\n\n".join(blocchi)
 
 
@@ -384,6 +405,9 @@ if "sessione_web_effimera_attiva" not in st.session_state:
         risolutore_artigiano.pulisci_sessioni_scadute_ram()
     st.session_state["documenti_archivio_sessione"] = {}
     st.session_state["bytes_documenti_sessione"] = {}
+    st.session_state["anteprime_documenti_sessione"] = {}
+    st.session_state["_hashes_uploader_gestiti"] = set()
+    st.session_state["_uploader_nonce"] = 0
     st.session_state["llm_wiki_voci"] = []
     st.session_state["parti_discorso_accumulate"] = []
     st.session_state["ultimo_esito_artigiano"] = None
@@ -632,19 +656,43 @@ def _conta_frammenti_ram_sicuro(titolo=None) -> int:
     return sum(1 for item in archivio if item.get("titolo") == titolo)
 
 
-def _elabora_file_caricati(
+def _costruisci_anteprima_documento_ui(
+    blocchi_doc: List[Any],
+    max_caratteri: int = 350,
+) -> str:
+    """Builds a deterministic, secret-redacted plain-text preview capped at max_caratteri."""
+    parti: List[str] = []
+    for blocco in blocchi_doc or []:
+        if isinstance(blocco, (tuple, list)) and len(blocco) >= 2:
+            testo_b = str(blocco[1] or "").strip()
+        else:
+            testo_b = str(blocco or "").strip()
+        if testo_b:
+            parti.append(testo_b)
+    testo_unito = re.sub(r"\s+", " ", " ".join(parti)).strip()
+    testo_redatto = logging_bottega.redigi_segreti_testo(testo_unito)
+    if len(testo_redatto) <= max_caratteri:
+        return testo_redatto
+    return testo_redatto[: max_caratteri - 3].rstrip() + "..."
+
+
+def _ingerisci_file_caricati_sessione(
     files_caricati,
     dominio_scelto: str,
     max_documenti: int,
     max_megabyte: int,
     limite_bytes: int,
+    forza_reindicizzazione: bool = False,
 ) -> int:
-    """Indicizza i documenti caricati in archivio e RAM con validazione estensione file."""
+    """Shared idempotent ingestion pipeline for uploaded files into session-isolated RAM,
+    Wiki Vault, and deterministic session document previews."""
     if not files_caricati:
         return 0
     if "documenti_archivio_sessione" not in st.session_state:
         st.session_state["documenti_archivio_sessione"] = {}
     archivio_sess = st.session_state["documenti_archivio_sessione"]
+    anteprime_sess = st.session_state.setdefault("anteprime_documenti_sessione", {})
+    hashes_gestiti = st.session_state.setdefault("_hashes_uploader_gestiti", set())
     files_da_elaborare = list(files_caricati)
     if len(files_da_elaborare) > max_documenti:
         st.warning(
@@ -673,6 +721,18 @@ def _elabora_file_caricati(
 
         raw_bytes = singolo_file.getvalue()
         dim_file = len(raw_bytes)
+        sha_file = hashlib.sha256(raw_bytes).hexdigest()
+        chiave_doc = f"{dominio_scelto}:{sha_file}"
+        info_esistente = archivio_sess.get(singolo_file.name)
+
+        if (
+            not forza_reindicizzazione
+            and sha_file in hashes_gestiti
+            and info_esistente is not None
+            and info_esistente.get("chiave") == chiave_doc
+            and ram_globale > 0
+        ):
+            continue
 
         if estensione == ".zip":
             n_zip = risolutore_artigiano.importa_vault_wiki_zip(
@@ -680,6 +740,7 @@ def _elabora_file_caricati(
             )
             st.success(f"Knowledge Base archive restored: {n_zip} Markdown files imported.")
             st.toast(f"Knowledge Base restored: {n_zip} Markdown files imported.")
+            hashes_gestiti.add(sha_file)
             nuovi_elaborati_ora += 1
             continue
 
@@ -712,12 +773,10 @@ def _elabora_file_caricati(
             continue
 
         bytes_totali_correnti += dim_file
-        sha_file = hashlib.sha256(raw_bytes).hexdigest()
-        chiave_doc = f"{dominio_scelto}:{sha_file}"
-        info_esistente = archivio_sess.get(singolo_file.name)
 
         if (
-            info_esistente is None
+            forza_reindicizzazione
+            or info_esistente is None
             or info_esistente.get("chiave") != chiave_doc
             or ram_globale == 0
         ):
@@ -750,6 +809,7 @@ def _elabora_file_caricati(
                         logging_bottega.log.warning(
                             "Wiki Vault Ingest errore (%s): %s", singolo_file.name, err_ing
                         )
+                    anteprime_sess[singolo_file.name] = _costruisci_anteprima_documento_ui(blocchi_doc)
                 archivio_sess[singolo_file.name] = {
                     "chiave": chiave_doc,
                     "dominio": dominio_scelto,
@@ -759,6 +819,7 @@ def _elabora_file_caricati(
                     "n_nuovi": n_ins,
                 }
                 st.session_state.setdefault("bytes_documenti_sessione", {})[singolo_file.name] = raw_bytes
+                hashes_gestiti.add(sha_file)
                 nuovi_elaborati_ora += 1
             except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
                 logging_bottega.log_exception(
@@ -771,6 +832,23 @@ def _elabora_file_caricati(
                 )
 
     return nuovi_elaborati_ora
+
+
+def _elabora_file_caricati(
+    files_caricati,
+    dominio_scelto: str,
+    max_documenti: int,
+    max_megabyte: int,
+    limite_bytes: int,
+) -> int:
+    """Backward-compatible wrapper delegating to the shared idempotent session ingestion pipeline."""
+    return _ingerisci_file_caricati_sessione(
+        files_caricati,
+        dominio_scelto,
+        max_documenti,
+        max_megabyte,
+        limite_bytes,
+    )
 
 
 def _salva_testo_incollato_in_archivio(
@@ -873,6 +951,19 @@ def _salva_testo_incollato_in_archivio(
             "n_nuovi": n_ins,
         }
         st.session_state.setdefault("bytes_documenti_sessione", {})[titolo_pulito] = raw_bytes
+        fn_anteprima = globals().get("_costruisci_anteprima_documento_ui")
+        if callable(fn_anteprima):
+            anteprima_doc = fn_anteprima(blocchi_doc)
+        else:
+            parti_fb = [
+                str(b[1] if isinstance(b, (tuple, list)) and len(b) >= 2 else b).strip()
+                for b in (blocchi_doc or [])
+            ]
+            testo_fb = logging_bottega.redigi_segreti_testo(" ".join(" ".join(parti_fb).split()))
+            anteprima_doc = testo_fb if len(testo_fb) <= 350 else testo_fb[:347].rstrip() + "..."
+        st.session_state.setdefault("anteprime_documenti_sessione", {})[
+            titolo_pulito
+        ] = anteprima_doc
         st.toast(f"'{titolo_pulito}' successfully saved into memory ({len(blocchi_doc)} fragments)!")
         return True
     except (RuntimeError, ValueError, OSError, psycopg2.Error, KeyError, TypeError) as err:
@@ -973,9 +1064,10 @@ with st.sidebar:
     if "documenti_archivio_sessione" not in st.session_state:
         st.session_state["documenti_archivio_sessione"] = {}
 
+    uploader_nonce = int(st.session_state.get("_uploader_nonce", 0))
     files_caricati = st.file_uploader(
         f"Upload up to {max_docs} documents (.pdf, .txt, .md, .csv, .py — max {max_mb} MB total):",
-        key="uploader_sidebar",
+        key=f"bottega_uploader_{uploader_nonce}",
         accept_multiple_files=True,
     )
     clic_salva = st.button("Save to Archive")
@@ -995,6 +1087,15 @@ with st.sidebar:
             height=100,
             placeholder="Text extracted from your file will appear here automatically, or you can paste it manually...",
         )
+        testo_mob_pulito = testo_mobile.strip()
+        if testo_mob_pulito:
+            sha_mob = hashlib.sha256(testo_mob_pulito.encode("utf-8")).hexdigest()
+            gia_salvato_mob = any(
+                str(meta_m.get("chiave", "")).endswith(f":{sha_mob}")
+                for meta_m in st.session_state.get("documenti_archivio_sessione", {}).values()
+            )
+            if not gia_salvato_mob:
+                st.warning("Text ready — click Save below to load it into this session.")
         if st.button("Save Document to Knowledge Base", type="primary", key="btn_salva_mobile"):
             if _salva_testo_incollato_in_archivio(
                 titolo_mobile,
@@ -1008,11 +1109,16 @@ with st.sidebar:
 
     if files_caricati:
         with st.spinner("Reading and indexing your documents..."):
-            nuovi_sb = _elabora_file_caricati(
-                files_caricati, dominio_doc, max_docs, max_mb, max_bytes
+            nuovi_sb = _ingerisci_file_caricati_sessione(
+                files_caricati,
+                dominio_doc,
+                max_docs,
+                max_mb,
+                max_bytes,
+                forza_reindicizzazione=bool(clic_salva),
             )
         if nuovi_sb > 0:
-            st.success(f"Saved {nuovi_sb} new document section(s) into memory.")
+            st.success(f"Loaded {nuovi_sb} new file(s) into this session.")
         if clic_salva and nuovi_sb == 0 and st.session_state.get("documenti_archivio_sessione"):
             st.toast("All uploaded documents are already loaded and ready.")
 
@@ -1039,6 +1145,9 @@ with st.sidebar:
             if st.button("Clear All Uploaded Documents"):
                 st.session_state["documenti_archivio_sessione"] = {}
                 st.session_state["bytes_documenti_sessione"] = {}
+                st.session_state["anteprime_documenti_sessione"] = {}
+                st.session_state["_hashes_uploader_gestiti"] = set()
+                st.session_state["_uploader_nonce"] = int(st.session_state.get("_uploader_nonce", 0)) + 1
                 risolutore_artigiano.svuota_tutte_strutture_sessione(session_id=_ottieni_session_id_ui())
                 st.rerun()
 
@@ -1323,6 +1432,7 @@ with tab_artigiano:
                 discorso_completo,
                 esito.get("risultato") or {},
                 n_doc_sessione=len(archivio_centrale),
+                anteprime_doc=st.session_state.get("anteprime_documenti_sessione", {}),
             )
             st.markdown(discorso_render)
         st.caption(f"{info_cifre['titolo']}: {info_cifre['sottotitolo']}")
@@ -1486,7 +1596,9 @@ with tab_wiki:
     if "ultimo_marp_testo" in st.session_state:
         st.download_button(
             f"Download Slide Summary ({st.session_state.get('ultimo_marp_nome', 'slides.md')})",
-            data=st.session_state["ultimo_marp_testo"].encode("utf-8"),
+            data=logging_bottega.redigi_segreti_testo(
+                st.session_state["ultimo_marp_testo"]
+            ).encode("utf-8"),
             file_name=st.session_state.get("ultimo_marp_nome", "presentation_marp.md"),
             mime="text/markdown",
             key="dl_marp_tab",
@@ -1508,10 +1620,17 @@ with tab_wiki:
         )
         if contenuto_file is not None:
             nome_dl = Path(scelta_p).name
-            st.markdown(contenuto_file)
+            contenuto_redatto = logging_bottega.redigi_segreti_testo(contenuto_file)
+            contenuto_sicuro_ui = re.sub(
+                r"</?script\b[^>]*>",
+                lambda m: html.escape(m.group(0), quote=False),
+                contenuto_redatto,
+                flags=re.IGNORECASE,
+            )
+            st.markdown(contenuto_sicuro_ui)
             st.download_button(
                 f"Download {nome_dl}",
-                data=contenuto_file.encode("utf-8"),
+                data=contenuto_redatto.encode("utf-8"),
                 file_name=nome_dl,
                 mime="text/markdown",
                 key=f"dl_md_page_{Path(scelta_p).stem}",

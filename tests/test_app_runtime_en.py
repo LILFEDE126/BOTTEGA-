@@ -811,4 +811,178 @@ def test_app_runtime_mobile_paste_saves_to_session_ram_and_shows_loaded_count(
         store_pgvector.svuota_sessione_ram("default")
 
 
+def test_app_idempotent_file_auto_ingest_clear_all_and_reupload_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies idempotent auto-ingest via st.file_uploader, session-only RAM indexing,
+    deterministic preview caching, Clear All reset via _uploader_nonce without accidental
+    re-ingest on subsequent rerun, legitimate re-upload of the same file, and the mobile
+    unsaved-text prompt."""
+    import streamlit as st
+
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    class _FakeUploadedFile:
+        def __init__(self, name: str, data: bytes) -> None:
+            self.name = name
+            self._data = data
+
+        def getvalue(self) -> bytes:
+            return self._data
+
+    sample_file = _FakeUploadedFile(
+        "Policy_A.txt",
+        b"### Annual Policy A\nCoverage limit is 50000 EUR for residential water damage.",
+    )
+    uploads_by_key: Dict[str, List[Any]] = {"bottega_uploader_0": [sample_file]}
+    orig_file_uploader = st.file_uploader
+
+    def _patched_file_uploader(label: str, *args, **kwargs):
+        key = kwargs.get("key")
+        if isinstance(key, str) and key.startswith("bottega_uploader_"):
+            return uploads_by_key.get(key, [])
+        return orig_file_uploader(label, *args, **kwargs)
+
+    monkeypatch.setattr(st, "file_uploader", _patched_file_uploader)
+
+    ingest_calls: List[str] = []
+    orig_incasella = store_pgvector.incasella_e_salva
+
+    def _counting_incasella(*args, **kwargs):
+        ingest_calls.append(str(kwargs.get("session_id", "")))
+        return orig_incasella(*args, **kwargs)
+
+    monkeypatch.setattr(store_pgvector, "incasella_e_salva", _counting_incasella)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+    assert sid != "default"
+
+    try:
+        assert len(ingest_calls) == 1
+        assert ingest_calls[0] == sid
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) >= 1
+        assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
+        assert "Policy_A.txt" in at.session_state["documenti_archivio_sessione"]
+        assert "50000 EUR" in at.session_state["anteprime_documenti_sessione"]["Policy_A.txt"]
+        assert "Loaded documents (1): Policy_A.txt" in _collect_all_rendered_ui_text(at)
+
+        at.run()
+        assert not at.exception
+        assert len(ingest_calls) == 1
+
+        _click_button_by_label(at, "Clear All Uploaded Documents")
+        at.run()
+        assert not at.exception
+        assert at.session_state["_uploader_nonce"] == 1
+        assert at.session_state["documenti_archivio_sessione"] == {}
+        assert at.session_state["anteprime_documenti_sessione"] == {}
+        assert at.session_state["_hashes_uploader_gestiti"] == set()
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) == 0
+        assert len(ingest_calls) == 1
+
+        at.run()
+        assert not at.exception
+        assert len(ingest_calls) == 1
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) == 0
+
+        uploads_by_key["bottega_uploader_1"] = [sample_file]
+        at.run()
+        assert not at.exception
+        assert len(ingest_calls) == 2
+        assert "Policy_A.txt" in at.session_state["documenti_archivio_sessione"]
+        assert "Loaded documents (1): Policy_A.txt" in _collect_all_rendered_ui_text(at)
+
+        at.text_area(key="testo_mobile_area").set_value("Unsaved mobile note waiting for Save click.")
+        at.run()
+        assert not at.exception
+        assert "Text ready — click Save below to load it into this session." in _collect_all_rendered_ui_text(at)
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
+def test_app_runtime_loaded_doc_preview_on_zero_match_is_capped_escaped_and_honest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loads 4 documents (including hostile HTML script tags and a fake API key) via the
+    real session save flow, asks an unrelated low-match ROJO question, and verifies honest
+    None (...)/Stopped/Held back metrics, a capped (max 3 + overflow note) deterministic
+    document preview, and full-page (Tab 1 + Tab 2 Wiki) secret redaction and script
+    neutralization with zero internal jargon or forbidden claims."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        docs_to_load = [
+            (
+                "Insurance_1.txt",
+                "Policy holder coverage 25000 EUR <script>alert(1)</script> token gsk_testsecret1234567890",
+            ),
+            ("Insurance_2.txt", "Deductible schedule for storm events is 500 EUR per claim."),
+            ("Insurance_3.txt", "Annual renewal window opens 30 days prior to expiration."),
+            ("Insurance_4_Overflow.txt", "Fourth document that must be capped behind overflow line."),
+        ]
+        for doc_title, doc_body in docs_to_load:
+            at.text_input(key="titolo_mobile_doc").set_value(doc_title)
+            at.text_area(key="testo_mobile_area").set_value(doc_body)
+            at.button(key="btn_salva_mobile").click()
+            at.run()
+            assert not at.exception
+
+        _set_text_area_by_label(
+            at,
+            "Ask any question about your uploaded documents",
+            "Quantum orbital resonance frequency of Neptunian glaciers?",
+        )
+        _click_button_by_label(at, "Get Verified Answer")
+        at.run()
+        assert not at.exception
+
+        metric_map = {m.label: m.value for m in at.metric}
+        assert at.session_state["ultimo_esito_artigiano"]["semaforo"] == "ROJO"
+        assert metric_map["Source Coverage"].startswith("None (")
+        assert metric_map["Answer Status"] == "Stopped"
+        assert metric_map["Numbers Check"] == "Held back"
+
+        rendered = _collect_all_rendered_ui_text(at)
+        assert "Loaded document preview" in rendered
+        assert "Insurance_1.txt" in rendered
+        assert "Insurance_2.txt" in rendered
+        assert "Insurance_3.txt" in rendered
+        assert "... and 1 more loaded documents." in rendered
+        assert "[REDACTED]" in rendered
+        assert "gsk_testsecret1234567890" not in rendered
+        assert "<script>alert(1)</script>" not in rendered
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
+
+        preview_md = "\n".join(
+            m.value for m in at.markdown if "Loaded document preview" in m.value
+        )
+        assert "Insurance_4_Overflow.txt" not in preview_md
+
+        for forbidden in (
+            "ROJO",
+            "GRIGIO",
+            "Stop Onesto",
+            "INSUFFICIENTE_CERCA_FUORI",
+            "100% Verified",
+            "Verified from Your Files",
+            "never used to train",
+            "non indovina mai",
+        ):
+            assert forbidden not in rendered, f"Forbidden token '{forbidden}' leaked in rendered UI"
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
 
