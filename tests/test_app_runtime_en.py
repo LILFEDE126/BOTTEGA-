@@ -1037,7 +1037,7 @@ def test_app_runtime_scanned_pdf_via_uploader_guides_to_scan_reader_with_zero_cl
         rendered = _collect_all_rendered_ui_text(at)
         assert "Loaded documents (1): Digital_Manual.pdf" in rendered
         assert "Scanned/image-only PDF detected (Scanned_Invoice.pdf)" in rendered
-        assert "Photo / Scanned PDF Transcriber" in rendered
+        assert "Phone / Tablet Zero-Axios File Reader or Paste Text" in rendered
         assert "Digital_Manual.pdf" in at.session_state["documenti_archivio_sessione"]
         assert "Scanned_Invoice.pdf" not in at.session_state["documenti_archivio_sessione"]
         assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
@@ -1186,6 +1186,102 @@ def test_app_runtime_filters_off_topic_wikipedia_candidates_and_keeps_relevant_o
         df_vals = str(at.dataframe[0].value)
         assert "Assicurazione Viaggio" in df_vals
         assert "Mussolini" not in df_vals
+    finally:
+        risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
+        store_pgvector.svuota_sessione_ram("default")
+
+
+def test_app_mobile_js_bridge_commits_state_to_react_streamlit_safely() -> None:
+    """Inspects _HTML_JS_ZERO_AXIOS via AST to verify reliable React/Streamlit state
+    commitment (native setters, _valueTracker, focus/input/change/ctrlKey Enter/blur,
+    staggered sync, zero URL/query_params leakage) and honest capability labeling
+    consistent with loaded client-side libraries."""
+    src = APP_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    assign_node = next(
+        (
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_HTML_JS_ZERO_AXIOS" for t in n.targets)
+        ),
+        None,
+    )
+    assert assign_node is not None
+    js_html = ast.literal_eval(assign_node.value)
+    assert isinstance(js_html, str)
+
+    assert "HTMLInputElement.prototype" in js_html
+    assert "HTMLTextAreaElement.prototype" in js_html
+    assert "_valueTracker" in js_html
+    assert ".focus()" in js_html
+    assert "new Event('input', { bubbles: true })" in js_html
+    assert "new Event('change', { bubbles: true })" in js_html
+    assert "ctrlKey: true" in js_html
+    assert "new FocusEvent('blur', { bubbles: true })" in js_html
+    assert "setTimeout(" in js_html
+
+    for unsafe_channel in ("query_params", "window.location", "history.replaceState"):
+        assert unsafe_channel not in js_html
+
+    has_ocr_lib = "tesseract" in js_html.lower()
+    if not has_ocr_lib:
+        assert "Photo / Scanned PDF Transcriber" not in src
+        assert "Phone / Tablet Zero-Axios File Reader or Paste Text" in src
+        assert "paste text already transcribed from photos or scans" in src
+
+
+def test_app_runtime_mobile_reader_pdf_title_save_persists_and_answers_without_empty_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces mobile saving of a .pdf-titled document with UTF-8 extracted text via
+    AppTest, verifying zero empty-save warning, session-only RAM persistence, real
+    retrieval on a relevant question, and clean Clear All reset."""
+    _isolate_offline_runtime(monkeypatch)
+    _install_deterministic_offline_llm(monkeypatch)
+    store_pgvector.svuota_sessione_ram("default")
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    assert not at.exception
+    sid = at.session_state["bottega_session_id"]
+
+    try:
+        at.text_input(key="titolo_mobile_doc").set_value("sample_policy.pdf")
+        at.text_area(key="testo_mobile_area").set_value(
+            "### Travel Insurance Policy 2026\n"
+            "Policy number POL-8842 covers baggage loss up to 45 bar equivalent limit 1500 EUR "
+            "and passport replacement expenses up to 500 EUR."
+        )
+        at.button(key="btn_salva_mobile").click()
+        at.run()
+        assert not at.exception
+
+        rendered_saved = _collect_all_rendered_ui_text(at)
+        assert "No text to save yet" not in rendered_saved
+        assert "Loaded documents (1): sample_policy.pdf" in rendered_saved
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) >= 1
+        assert len(store_pgvector.ottieni_archivio_ram("default")) == 0
+
+        _set_text_area_by_label(
+            at,
+            "Ask any question about your uploaded documents",
+            "What is the baggage loss limit and passport replacement coverage in policy POL-8842?",
+        )
+        _click_button_by_label(at, "Get Verified Answer")
+        at.run()
+        assert not at.exception
+
+        esito = at.session_state["ultimo_esito_artigiano"]
+        assert esito is not None
+        assert float(esito.get("s_max", 0.0)) > 0.0
+        rendered_ans = _collect_all_rendered_ui_text(at)
+        assert "No documents are loaded in this session yet" not in rendered_ans
+
+        _click_button_by_label(at, "Clear All Uploaded Documents")
+        at.run()
+        assert not at.exception
+        assert at.session_state["documenti_archivio_sessione"] == {}
+        assert at.session_state["anteprime_documenti_sessione"] == {}
+        assert len(store_pgvector.ottieni_archivio_ram(sid)) == 0
     finally:
         risolutore_artigiano.svuota_tutte_strutture_sessione(sid)
         store_pgvector.svuota_sessione_ram("default")
